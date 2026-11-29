@@ -26,13 +26,15 @@
 #   DOWNLOAD_BASE=https://…/download          # optional mirror (also accepts file://)
 #   GITHUB_TOKEN=…                            # optional; private repos / higher rate limits
 #
-# On Linux, install writes a desktop launcher for each binary it installs.
-# The terminal launcher sets Terminal=true. The window launcher sets
-# Terminal=false. Pass the same PREFIX, BIN_DIR, and XDG_DATA_HOME to
-# uninstall that you used to install.
+# On Linux, install writes a desktop launcher for each binary it installs
+# and copies the app icon into the user hicolor theme. Both launchers use
+# Icon=dd_emailforge (by name, not by path). The terminal launcher sets
+# Terminal=true. The window launcher sets Terminal=false. Pass the same
+# PREFIX, BIN_DIR, and XDG_DATA_HOME to uninstall that you used to install.
 # Re-run safe: existing themes are left alone on install; the chosen binary
 # and launcher are overwritten. Uninstall removes only that binary and its
-# desktop file. It leaves the theme file, saved templates, and the
+# desktop file. When no dd_emailforge launcher remains, it also removes the
+# four icon files. It leaves the theme file, saved templates, and the
 # last-opened path. The window needs Vulkan and Wayland or X11.
 
 set -euo pipefail
@@ -191,10 +193,12 @@ Override defaults via env vars:
   DOWNLOAD_BASE=https://…/download          # optional mirror (also accepts file://)
   GITHUB_TOKEN=…                            # optional; private repos / higher rate limits
 
-On Linux, install writes a desktop launcher for each binary it installs.
-The window needs Vulkan and Wayland or X11. Pass the same
+On Linux, install writes a desktop launcher for each binary it installs
+and copies the app icon into the user hicolor theme. Both launchers use
+Icon=dd_emailforge. The window needs Vulkan and Wayland or X11. Pass the same
 PREFIX, BIN_DIR, and XDG_DATA_HOME to uninstall that you used to install.
-Uninstall removes the chosen binary and the launcher. It leaves
+Uninstall removes the chosen binary and the launcher. When no launcher
+remains, it also removes the four icon files. It leaves
 dd_emailforge_theme.yml, saved templates, and the last-opened path in place.
 
 Re-run safe: existing themes are left alone on install; the binary and
@@ -356,6 +360,100 @@ install_file() {
     fi
 }
 
+
+# User hicolor theme. XDG_DATA_HOME wins; otherwise $HOME/.local/share.
+# Independent of PREFIX so a custom prefix still publishes the icon where
+# the session looks, matching the approved install snippet.
+hicolor_dir() {
+    printf '%s/icons/hicolor\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
+}
+
+icons_complete() {
+    local src="$1"
+    [ -f "$src/${BIN_NAME}.svg" ] \
+        && [ -f "$src/png/48/${BIN_NAME}.png" ] \
+        && [ -f "$src/png/256/${BIN_NAME}.png" ] \
+        && [ -f "$src/png/512/${BIN_NAME}.png" ]
+}
+
+# When install.sh lives in a checkout, the icons sit next to it.
+# curl | bash has no script path; install_icons then fetches from the repo.
+repo_icons_dir() {
+    local src="${BASH_SOURCE[0]:-}" dir
+    [ -n "$src" ] || return 1
+    [ -f "$src" ] || return 1
+    dir="$(cd "$(dirname "$src")" && pwd)" || return 1
+    if icons_complete "$dir/assets/icons"; then
+        printf '%s\n' "$dir/assets/icons"
+        return 0
+    fi
+    return 1
+}
+
+fetch_icons() {
+    local dest="$1"
+    local base="https://raw.githubusercontent.com/${REPO}/${DEFAULT_BRANCH}/assets/icons"
+    local sz
+    mkdir -p "$dest/png/48" "$dest/png/256" "$dest/png/512"
+    curl_get "$dest/${BIN_NAME}.svg" "$base/${BIN_NAME}.svg" || return 1
+    for sz in 48 256 512; do
+        curl_get "$dest/png/$sz/${BIN_NAME}.png" "$base/png/$sz/${BIN_NAME}.png" || return 1
+    done
+    icons_complete "$dest"
+}
+
+refresh_icon_cache() {
+    local root="$1"
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$root/index.theme" ]; then
+        gtk-update-icon-cache -f -t "$root" >/dev/null 2>&1 || true
+    fi
+}
+
+install_icons() {
+    local src fetched="" root sz
+    src="$(repo_icons_dir)" || src=""
+    if [ -z "$src" ] || ! icons_complete "$src"; then
+        fetched="$(mktemp -d "${TMPDIR:-/tmp}/dd-emailforge-icons.XXXXXX")"
+        if fetch_icons "$fetched"; then
+            src="$fetched"
+        else
+            rm -rf "$fetched"
+            yellow "No desktop icon files found — launchers will use Icon=${BIN_NAME} anyway."
+            return 0
+        fi
+    fi
+    root="$(hicolor_dir)"
+    for sz in 48 256 512; do
+        mkdir -p "$root/${sz}x${sz}/apps"
+        install_file 0644 "$src/png/$sz/${BIN_NAME}.png" "$root/${sz}x${sz}/apps/${BIN_NAME}.png"
+    done
+    mkdir -p "$root/scalable/apps"
+    install_file 0644 "$src/${BIN_NAME}.svg" "$root/scalable/apps/${BIN_NAME}.svg"
+    refresh_icon_cache "$root"
+    green "Icons → $root/{48x48,256x256,512x512,scalable}/apps/${BIN_NAME}.*"
+    if [ -n "$fetched" ]; then
+        rm -rf "$fetched"
+    fi
+}
+
+remove_icons() {
+    local root sz path
+    root="$(hicolor_dir)"
+    for sz in 48 256 512; do
+        path="$root/${sz}x${sz}/apps/${BIN_NAME}.png"
+        if [ -f "$path" ] || [ -L "$path" ]; then
+            rm -f "$path"
+            green "Removed $path"
+        fi
+    done
+    path="$root/scalable/apps/${BIN_NAME}.svg"
+    if [ -f "$path" ] || [ -L "$path" ]; then
+        rm -f "$path"
+        green "Removed $path"
+    fi
+    refresh_icon_cache "$root"
+}
+
 # Desktop menus search XDG_DATA_HOME, then the system data dirs.
 # A prefix under $HOME still publishes the launcher where the session looks.
 apps_dir() {
@@ -411,7 +509,7 @@ write_desktop() {
         printf '%s\n' "Comment=${comment}"
         printf '%s\n' "Exec=${exec_q}"
         printf '%s\n' "TryExec=${try_q}"
-        printf '%s\n' "Icon=internet-mail"
+        printf '%s\n' "Icon=${BIN_NAME}"
         printf '%s\n' "Terminal=${terminal}"
         printf '%s\n' "Categories=Office;"
         printf '%s\n' "Keywords=email;mjml;template;"
@@ -441,6 +539,7 @@ install_launchers() {
     fi
     dir="$(apps_dir)"
     mkdir -p "$dir"
+    install_icons
     if [ -x "$BIN_DIR/$BIN_NAME" ]; then
         write_desktop \
             "$dir/${BIN_NAME}.desktop" \
@@ -781,6 +880,9 @@ do_uninstall() {
                 remove_path "$apps/${GUI_NAME}.desktop"
                 ;;
         esac
+        if [ ! -f "$apps/${BIN_NAME}.desktop" ] && [ ! -f "$apps/${GUI_NAME}.desktop" ]; then
+            remove_icons
+        fi
         refresh_desktop_database "$apps"
     fi
 
