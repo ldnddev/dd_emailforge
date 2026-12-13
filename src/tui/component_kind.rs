@@ -1,9 +1,9 @@
 //! Insert-picker kinds and the legal-target table from the design doc.
 use crate::model::{
     Align, BodyNode, ColumnChild, EmailArticle, EmailCta, EmailFooter, EmailHeader, EmailHero,
-    ImagePosition, MjAccordion, MjAccordionElement, MjButton, MjCarousel, MjCarouselImage,
-    MjColumn, MjDivider, MjGroup, MjHero, MjImage, MjNavbar, MjNavbarLink, MjSection, MjSocial,
-    MjSpacer, MjTable, MjText, MjWrapper, SectionChild, SocialMode, Template,
+    ImagePosition, JsonExtra, MjAccordion, MjAccordionElement, MjButton, MjCarousel,
+    MjCarouselImage, MjColumn, MjDivider, MjGroup, MjHero, MjImage, MjNavbar, MjNavbarLink,
+    MjSection, MjSocial, MjSpacer, MjTable, MjText, MjWrapper, SectionChild, SocialMode, Template,
 };
 
 use super::tree::{Step, TreeId};
@@ -178,6 +178,7 @@ impl ComponentKind {
                 logo_href: None,
                 logo_width: "160px".into(),
                 background_color: None,
+                extra: JsonExtra::new(),
             }),
             Self::EmailHero => BodyNode::EmailHero(EmailHero {
                 image_src: String::new(),
@@ -185,6 +186,7 @@ impl ComponentKind {
                 heading: "Heading".into(),
                 subheading: String::new(),
                 background_color: None,
+                extra: JsonExtra::new(),
             }),
             Self::EmailCta => BodyNode::EmailCta(EmailCta {
                 heading: "Heading".into(),
@@ -192,6 +194,7 @@ impl ComponentKind {
                 button_label: "Read more".into(),
                 button_href: "https://example.com".into(),
                 background_color: None,
+                extra: JsonExtra::new(),
             }),
             Self::EmailArticle => BodyNode::EmailArticle(EmailArticle {
                 image_src: String::new(),
@@ -201,6 +204,7 @@ impl ComponentKind {
                 link_label: String::new(),
                 link_href: String::new(),
                 image_position: ImagePosition::Top,
+                extra: JsonExtra::new(),
             }),
             Self::EmailFooter => BodyNode::EmailFooter(EmailFooter {
                 company_name: String::new(),
@@ -209,6 +213,7 @@ impl ComponentKind {
                 unsubscribe_href: "*|UNSUB|*".into(),
                 social: Vec::new(),
                 copyright: None,
+                extra: JsonExtra::new(),
             }),
             Self::MjSection => BodyNode::MjSection(empty_section()),
             Self::MjWrapper => BodyNode::MjWrapper(MjWrapper {

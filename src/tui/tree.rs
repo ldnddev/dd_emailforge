@@ -610,6 +610,7 @@ mod tests {
             logo_href: None,
             logo_width: "160px".into(),
             background_color: None,
+            extra: Default::default(),
         }));
         t.body.nodes.push(BodyNode::MjSection(MjSection {
             background_color: None,
@@ -653,6 +654,7 @@ mod tests {
             logo_href: None,
             logo_width: "160px".into(),
             background_color: None,
+            extra: Default::default(),
         }));
         let mut collapsed = HashSet::new();
         collapsed.insert(TreeId::Body);

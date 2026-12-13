@@ -122,11 +122,15 @@ impl App {
         }
     }
 
-    fn adopt_template(&mut self, template: crate::model::Template, path: PathBuf) {
+    pub(super) fn adopt_template(&mut self, template: crate::model::Template, path: PathBuf) {
         self.last_saved_json = serde_json::to_string(&template).unwrap_or_default();
         self.template = Some(template);
         storage::remember_last_template(&path);
-        self.path = Some(path);
+        self.path = Some(path.clone());
+        self.disk_stamp = storage::read_stamp(&path).ok().flatten();
+        self.save_conflict = false;
+        self.save_retry_at = None;
+        self.save_backoff = std::time::Duration::from_secs(2);
         self.dirty = false;
         self.dirty_since = None;
         self.undo_stack.clear();

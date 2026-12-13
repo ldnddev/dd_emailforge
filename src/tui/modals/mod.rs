@@ -26,6 +26,7 @@ pub(in crate::tui) enum Modal {
         message: String,
         on_confirm: ConfirmKind,
     },
+    SaveConflict,
     ValidationErrors {
         errors: Vec<crate::validate::ValidateIssue>,
         scroll_offset: usize,

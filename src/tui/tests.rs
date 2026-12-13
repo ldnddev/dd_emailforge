@@ -848,6 +848,7 @@ fn h_collapses_body_with_children() {
         logo_href: None,
         logo_width: "160px".into(),
         background_color: None,
+        extra: Default::default(),
     }));
     let mut app = App::new(
         AppTheme::default(),
@@ -2254,4 +2255,94 @@ fn new_section_from_insert_starts_with_one_full_column() {
     // The first C on it gives two equal columns.
     send_key(&mut app, KeyCode::Char('C'), KeyModifiers::SHIFT);
     assert_eq!(section_widths_of(&app, 1), vec!["50%", "50%"]);
+}
+
+#[test]
+fn autosave_does_not_replace_a_newer_file() {
+    let dir = unique_temp("save-conflict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("template.json");
+    let mut template = crate::model::Template::minimal();
+    template.name = "first".into();
+    crate::storage::save_template(&json, &template).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(template),
+        Some(json.clone()),
+    );
+    let mut external = crate::storage::load_template(&json).unwrap();
+    external.name = "from-disk".into();
+    crate::storage::save_template(&json, &external).unwrap();
+    let on_disk = std::fs::read(&json).unwrap();
+    app.template.as_mut().unwrap().subject = "local edit".into();
+    app.dirty = true;
+    app.dirty_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    assert!(app.tick_autosave(std::time::Instant::now()));
+    assert_eq!(std::fs::read(&json).unwrap(), on_disk);
+    assert!(matches!(app.modal, Some(Modal::SaveConflict)));
+    assert!(app.save_conflict);
+    assert!(app.dirty);
+    assert!(!app.tick_autosave(std::time::Instant::now()));
+    send_key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+    assert_eq!(std::fs::read(&json).unwrap(), on_disk);
+    let copy = std::fs::read_to_string(dir.join("template-copy.json")).unwrap();
+    assert!(copy.contains("local edit"), "{copy}");
+    assert!(matches!(app.modal, Some(Modal::SaveConflict)));
+    send_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    assert_eq!(app.template.as_ref().unwrap().name, "from-disk");
+    assert!(!app.dirty);
+    assert!(app.modal.is_none());
+    assert!(!app.save_conflict);
+    app.template.as_mut().unwrap().subject = "overwrite me".into();
+    app.dirty = true;
+    app.dirty_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    let mut newer = crate::storage::load_template(&json).unwrap();
+    newer.name = "newer".into();
+    crate::storage::save_template(&json, &newer).unwrap();
+    assert!(app.tick_autosave(std::time::Instant::now()));
+    assert!(
+        std::fs::read_to_string(&json)
+            .unwrap()
+            .contains("\"name\": \"newer\"")
+    );
+    send_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+    let written = std::fs::read_to_string(&json).unwrap();
+    assert!(written.contains("overwrite me"), "{written}");
+    assert!(!written.contains("\"name\": \"newer\""), "{written}");
+    assert!(app.modal.is_none());
+    assert!(!app.dirty);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_autosave_keeps_dirty_and_waits() {
+    let dir = unique_temp("save-fail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(crate::model::Template::minimal()),
+        Some(dir.clone()),
+    );
+    app.dirty = true;
+    app.dirty_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    let now = std::time::Instant::now();
+    assert!(app.tick_autosave(now));
+    assert!(app.dirty);
+    assert!(app.toasts.iter().any(|toast| {
+        toast.level == ToastLevel::Error && toast.message.contains("Autosave failed")
+    }));
+    assert!(
+        !app.toasts
+            .iter()
+            .any(|toast| toast.level == ToastLevel::Success)
+    );
+    assert!(!app.tick_autosave(now));
+    let wake = app.next_wake(now).expect("retry is scheduled");
+    assert_ne!(wake, std::time::Duration::ZERO);
+    assert!(wake >= std::time::Duration::from_secs(1), "{wake:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

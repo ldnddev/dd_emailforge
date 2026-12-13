@@ -37,6 +37,17 @@ impl App {
                     "Enter: create  |  Esc: cancel",
                 );
             }
+            Modal::SaveConflict => {
+                self.render_message_modal(
+                    frame,
+                    " File changed on disk ",
+                    "template.json changed after it was loaded.\n\
+                     Reload discards these edits and loads the file.\n\
+                     Save a copy writes them beside the original.\n\
+                     Overwrite replaces the file.",
+                    "r Reload   c Save a copy   o Overwrite   Esc Keep editing",
+                );
+            }
             Modal::ConfirmPrompt { message, .. } => {
                 self.render_message_modal(
                     frame,

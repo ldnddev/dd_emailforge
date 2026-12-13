@@ -204,3 +204,63 @@ fn gui_json_round_trip_leaves_template_json(cx: &mut TestAppContext) {
         assert!(text.contains("Vim keys off"), "{text}");
     });
 }
+
+#[gpui::test]
+fn save_refuses_to_replace_a_newer_template_json(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let json = starters::init_template_dir(dir.path(), StarterKind::Welcome).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(json.clone())));
+    let mut external = dd_emailforge::storage::load_template(&json).unwrap();
+    external.name = "from-disk".into();
+    dd_emailforge::storage::save_template(&json, &external).unwrap();
+    let on_disk = std::fs::read(&json).unwrap();
+    shell.update(cx, |shell, _| {
+        shell.handle_key("ctrl-s");
+        let text = shell.visible_text();
+        assert!(text.contains("changed on disk"), "{text}");
+        assert!(text.contains("Reload"), "{text}");
+        shell.handle_key("enter");
+        shell.handle_key("y");
+        assert!(shell.visible_text().contains("changed on disk"),);
+    });
+    assert_eq!(std::fs::read(&json).unwrap(), on_disk);
+    shell.update(cx, |shell, _| {
+        shell.handle_key("c");
+        let text = shell.visible_text();
+        assert!(text.contains("Saved a copy"), "{text}");
+        assert!(text.contains("changed on disk"), "{text}");
+    });
+    assert_eq!(std::fs::read(&json).unwrap(), on_disk);
+    assert!(dir.path().join("template-copy.json").is_file());
+    shell.update(cx, |shell, _| {
+        shell.handle_key("r");
+        assert_eq!(shell.template_name().as_deref(), Some("from-disk"));
+        assert!(!shell.visible_text().contains("changed on disk"));
+    });
+    let mut newer = dd_emailforge::storage::load_template(&json).unwrap();
+    newer.name = "newer-disk".into();
+    dd_emailforge::storage::save_template(&json, &newer).unwrap();
+    shell.update(cx, |shell, _| {
+        shell.handle_key("ctrl-s");
+        assert!(shell.visible_text().contains("changed on disk"));
+        shell.handle_key("o");
+        let text = shell.visible_text();
+        assert!(text.contains("Overwrote"), "{text}");
+        assert_eq!(shell.template_name().as_deref(), Some("from-disk"));
+    });
+    let written = std::fs::read_to_string(&json).unwrap();
+    assert!(written.contains("from-disk"), "{written}");
+    assert!(!written.contains("newer-disk"), "{written}");
+    std::fs::write(&json, "{not json").unwrap();
+    shell.update(cx, |shell, _| {
+        shell.handle_key("ctrl-s");
+        shell.handle_key("r");
+        let text = shell.visible_text();
+        assert!(text.contains("Reload failed"), "{text}");
+        assert!(
+            text.contains("HEAD") || text.contains("BODY"),
+            "failed reload keeps the outline:\n{text}"
+        );
+        assert_eq!(shell.template_name().as_deref(), Some("from-disk"));
+    });
+}

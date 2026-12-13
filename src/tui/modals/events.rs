@@ -33,6 +33,7 @@ impl App {
                 Modal::OpenPrompt { .. } => self.handle_open_prompt_event(key),
                 Modal::NewPrompt { .. } => self.handle_new_prompt_event(key),
                 Modal::ConfirmPrompt { .. } => self.handle_confirm_prompt_event(key),
+                Modal::SaveConflict => self.handle_save_conflict_event(key),
                 Modal::ValidationErrors { .. } => self.handle_validation_errors_event(key),
                 Modal::MjmlMissing { .. } => self.handle_load_error_event(key),
                 Modal::MjmlCompileError { .. } => self.handle_compile_error_event(key),
@@ -159,6 +160,49 @@ impl App {
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.modal = None;
                 self.push_toast(ToastLevel::Info, "Cancelled.");
+                Some(ModalResult::CloseCancel)
+            }
+            _ => Some(ModalResult::Continue),
+        }
+    }
+
+    fn handle_save_conflict_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
+        match key.code {
+            KeyCode::Char('r') | KeyCode::Char('R') => {
+                self.modal = None;
+                self.reload_from_disk();
+                Some(ModalResult::CloseSuccess)
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                self.save_conflict_copy();
+                Some(ModalResult::Continue)
+            }
+            KeyCode::Char('o') | KeyCode::Char('O') => {
+                let Some(path) = self.path.clone() else {
+                    return Some(ModalResult::Continue);
+                };
+                match self.commit_save_overwrite(&path) {
+                    Ok(()) => {
+                        self.modal = None;
+                        self.push_toast(
+                            ToastLevel::Success,
+                            format!("Overwrote {}", path.display()),
+                        );
+                        Some(ModalResult::CloseSuccess)
+                    }
+                    Err(err) => {
+                        self.push_toast(ToastLevel::Error, format!("Overwrite failed: {err}"));
+                        self.modal = Some(Modal::SaveConflict);
+                        Some(ModalResult::Continue)
+                    }
+                }
+            }
+            KeyCode::Esc => {
+                self.modal = None;
+                self.push_toast(
+                    ToastLevel::Info,
+                    "Autosave stays paused. s chooses Reload, Save a copy, or Overwrite.",
+                );
                 Some(ModalResult::CloseCancel)
             }
             _ => Some(ModalResult::Continue),

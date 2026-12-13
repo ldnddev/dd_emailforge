@@ -2195,6 +2195,7 @@ mod tests {
         t.head.fonts.push(WebFont {
             name: "Raleway".into(),
             href: "https://fonts.googleapis.com/css2?family=Raleway&display=swap".into(),
+            extra: Default::default(),
         });
         t.head.css = "a > b { color: red; }".into();
         t.head.css_inline = true;
@@ -2215,6 +2216,7 @@ mod tests {
             logo_href: None,
             logo_width: "160px".into(),
             background_color: None,
+            extra: Default::default(),
         }));
         let mjml = preview(&t);
         assert!(mjml.contains("src=\"http://127.0.0.1:48712/images/logo.png\""));
@@ -2294,6 +2296,7 @@ mod tests {
         t.head.fonts.push(WebFont {
             name: "Raleway".into(),
             href: "https://fonts.googleapis.com/css2?family=Raleway&display=swap".into(),
+            extra: Default::default(),
         });
         t.head.json_ld = r#"{"@context":"https://schema.org","@type":"EmailMessage"}"#.into();
         t.body.nodes = vec![
@@ -2303,6 +2306,7 @@ mod tests {
                 logo_href: Some("https://example.com".into()),
                 logo_width: "160px".into(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::EmailHero(EmailHero {
                 image_src: String::new(),
@@ -2310,6 +2314,7 @@ mod tests {
                 heading: "You're in.".into(),
                 subheading: "Welcome.".into(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::EmailCta(EmailCta {
                 heading: "Shop".into(),
@@ -2317,6 +2322,7 @@ mod tests {
                 button_label: "Go".into(),
                 button_href: "https://example.com".into(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::EmailArticle(EmailArticle {
                 image_src: "https://cdn.example.com/a.png".into(),
@@ -2326,6 +2332,7 @@ mod tests {
                 link_label: "More".into(),
                 link_href: "https://example.com".into(),
                 image_position: ImagePosition::Left,
+                extra: Default::default(),
             }),
             BodyNode::MjWrapper(MjWrapper {
                 background_color: None,
@@ -2442,6 +2449,7 @@ mod tests {
                     ..Default::default()
                 }],
                 copyright: Some("© Acme".into()),
+                extra: Default::default(),
             }),
         ];
         t

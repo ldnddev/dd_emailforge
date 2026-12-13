@@ -88,7 +88,44 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn save_template(path: &Path, template: &Template) -> anyhow::Result<()> {
+pub fn content_stamp(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+pub fn read_stamp(path: &Path) -> anyhow::Result<Option<u64>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(content_stamp(&bytes))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(anyhow::anyhow!(
+            "failed to read '{}': {err}",
+            path.display()
+        )),
+    }
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    Conflict,
+    Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => write!(f, "template.json changed on disk"),
+            Self::Failed(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+fn serialize_template(template: &Template) -> anyhow::Result<String> {
     let mut t = template.clone();
     t.normalize_base_url();
     let mut json = serde_json::to_string_pretty(&t)
@@ -96,8 +133,54 @@ pub fn save_template(path: &Path, template: &Template) -> anyhow::Result<()> {
     if !json.ends_with('\n') {
         json.push('\n');
     }
+    Ok(json)
+}
+
+pub fn save_template(path: &Path, template: &Template) -> anyhow::Result<()> {
+    let json = serialize_template(template)?;
     atomic_write(path, json.as_bytes())?;
     Ok(())
+}
+
+/// Write when the file's stamp still matches `expected`.
+/// `None` means the file must be absent. Returns the stamp of the bytes written.
+pub fn save_template_if_stamp(
+    path: &Path,
+    template: &Template,
+    expected: Option<u64>,
+) -> Result<u64, SaveError> {
+    let current = read_stamp(path).map_err(SaveError::Failed)?;
+    if current != expected {
+        return Err(SaveError::Conflict);
+    }
+    let json = serialize_template(template).map_err(SaveError::Failed)?;
+    atomic_write(path, json.as_bytes()).map_err(SaveError::Failed)?;
+    Ok(content_stamp(json.as_bytes()))
+}
+
+/// `template.json` -> `template-copy.json`, then `template-copy-2.json`, and so on.
+pub fn unused_copy_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let stem = path
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "template".to_string());
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("json");
+    let first = parent.join(format!("{stem}-copy.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10_000 {
+        let candidate = parent.join(format!("{stem}-copy-{n}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
 }
 
 /// Persist `json_path` so a bare `dd_emailforge` can reopen it.
@@ -248,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn show_normalizes_unknown_keys() {
+    fn unknown_keys_survive_edit_and_reorder() {
         let dir = temp_dir();
         let json = dir.join("template.json");
         fs::write(
@@ -260,13 +343,52 @@ mod tests {
                 "mystery": true,
                 "brand": {},
                 "head": { "title": "t" },
-                "body": { "nodes": [] }
+                "body": {
+                    "nodes": [
+                        {"type": "mj-section", "label": "one", "custom": "keep-one", "children": []},
+                        {"type": "mj-section", "label": "two", "custom": "keep-two", "children": []}
+                    ]
+                }
             }"#,
         )
         .unwrap();
-        let t = load_template(&json).unwrap();
-        let dumped = serde_json::to_string(&t).unwrap();
-        assert!(!dumped.contains("mystery"));
+        let mut t = load_template(&json).unwrap();
+        assert_eq!(t.extra.get("mystery").and_then(|v| v.as_bool()), Some(true));
+        t.subject = "edited".into();
+        t.body.nodes.swap(0, 1);
+        let stamp = read_stamp(&json).unwrap();
+        save_template_if_stamp(&json, &t, stamp).unwrap();
+        let raw = fs::read_to_string(&json).unwrap();
+        assert!(raw.contains("\"mystery\": true"), "{raw}");
+        assert!(raw.contains("\"subject\": \"edited\""), "{raw}");
+        let two = raw.find("keep-two").expect("second key");
+        let one = raw.find("keep-one").expect("first key");
+        assert!(two < one, "reordered block should keep its own key:\n{raw}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn second_writer_does_not_replace_a_newer_file() {
+        let dir = temp_dir();
+        let json = dir.join("template.json");
+        let mut t = Template::minimal();
+        t.name = "first".into();
+        let stamp = save_template_if_stamp(&json, &t, None).unwrap();
+        let mut external = load_template(&json).unwrap();
+        external.name = "from-disk".into();
+        save_template(&json, &external).unwrap();
+        let on_disk = fs::read(&json).unwrap();
+        t.subject = "local edit".into();
+        let err = save_template_if_stamp(&json, &t, Some(stamp)).unwrap_err();
+        assert!(matches!(err, SaveError::Conflict));
+        assert_eq!(fs::read(&json).unwrap(), on_disk);
+        let copy = unused_copy_path(&json);
+        save_template(&copy, &t).unwrap();
+        assert_eq!(fs::read(&json).unwrap(), on_disk);
+        assert!(fs::read_to_string(&copy).unwrap().contains("local edit"));
+        save_template(&json, &t).unwrap();
+        assert!(fs::read_to_string(&json).unwrap().contains("local edit"));
+        assert!(!fs::read_to_string(&json).unwrap().contains("from-disk"));
         let _ = fs::remove_dir_all(&dir);
     }
 

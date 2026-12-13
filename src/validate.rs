@@ -1449,6 +1449,7 @@ mod tests {
             heading: "Hi".to_string(),
             subheading: String::new(),
             background_color: None,
+            extra: Default::default(),
         }));
         let r = validate_template(&t);
         assert!(r.ok(), "{:?}", r.errors);
@@ -1463,6 +1464,7 @@ mod tests {
             heading: "Hi".to_string(),
             subheading: String::new(),
             background_color: None,
+            extra: Default::default(),
         }));
         let r = validate_template(&t);
         assert!(report_has(&r, "image_alt"));
@@ -1503,6 +1505,7 @@ mod tests {
         t.head.fonts.push(WebFont {
             name: "Inter".to_string(),
             href: "https://example.com/inter.css".to_string(),
+            extra: Default::default(),
         });
         let r = validate_template(&t);
         assert!(report_has(&r, "Google Fonts"));
@@ -1514,6 +1517,7 @@ mod tests {
         t.head.fonts.push(WebFont {
             name: "Raleway".to_string(),
             href: "https://fonts.googleapis.com/css2?family=Raleway&display=swap".to_string(),
+            extra: Default::default(),
         });
         let r = validate_template(&t);
         assert!(r.ok());
@@ -1566,6 +1570,7 @@ mod tests {
             unsubscribe_href: String::new(),
             social: vec![],
             copyright: None,
+            extra: Default::default(),
         }));
         let r = validate_template(&t);
         assert!(r.ok(), "{:?}", r.errors);
@@ -1582,6 +1587,7 @@ mod tests {
             unsubscribe_href: String::new(),
             social: vec![],
             copyright: None,
+            extra: Default::default(),
         }));
         let r = validate_template(&t);
         assert!(r.ok());
@@ -1598,6 +1604,7 @@ mod tests {
             unsubscribe_href: String::new(),
             social: vec![],
             copyright: None,
+            extra: Default::default(),
         }));
         let r = validate_template(&t);
         assert!(report_has(&r, "address_lines"));

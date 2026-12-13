@@ -3,9 +3,9 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::model::{
     Align, BodyNode, ColumnChild, EmailArticle, EmailCta, EmailFooter, EmailHeader, EmailHero,
-    HeroMode, ImagePosition, MjAccordion, MjAccordionElement, MjCarousel, MjCarouselImage,
-    MjColumn, MjGroup, MjHero, MjNavbar, MjNavbarLink, MjSocial, MjSocialElement, SectionChild,
-    SocialMode, SocialNetwork, Template, Thumbnails, WebFont,
+    HeroMode, ImagePosition, JsonExtra, MjAccordion, MjAccordionElement, MjCarousel,
+    MjCarouselImage, MjColumn, MjGroup, MjHero, MjNavbar, MjNavbarLink, MjSocial, MjSocialElement,
+    SectionChild, SocialMode, SocialNetwork, Template, Thumbnails, WebFont,
 };
 
 use super::editform::{self, EditFormState};
@@ -66,12 +66,16 @@ fn apply_head(t: &mut Template, state: &EditFormState) -> Result<()> {
     t.head.json_ld = state.get("json_ld").to_string();
     t.head.css = state.get("css").to_string();
     t.head.css_inline = parse_bool(state.get("css_inline"))?;
-    t.head.fonts.clear();
+    let previous_fonts = std::mem::take(&mut t.head.fonts);
     if let Some(items) = state.sub_state.get("fonts") {
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
             t.head.fonts.push(WebFont {
                 name: item.get("name").trim().to_string(),
                 href: item.get("href").trim().to_string(),
+                extra: previous_fonts
+                    .get(index)
+                    .map(|font| font.extra.clone())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -889,7 +893,11 @@ fn apply_social(s: &mut MjSocial, state: &EditFormState) -> Result<()> {
     s.font_size = opt_set(state, "font_size");
     s.color = opt_set(state, "color");
     s.css_class = opt_set(state, "css_class");
+    let previous = std::mem::take(&mut s.elements);
     s.elements = parse_social_items(state.sub_state.get("elements"))?;
+    for (element, old) in s.elements.iter_mut().zip(previous) {
+        element.extra = old.extra;
+    }
     Ok(())
 }
 
@@ -1031,6 +1039,7 @@ fn parse_social_items(items: Option<&Vec<EditFormState>>) -> Result<Vec<MjSocial
                 icon_size: opt_set(item, "icon_size"),
                 padding: opt_set_named_padding(item, "padding")?,
                 css_class: opt_set(item, "css_class"),
+                extra: JsonExtra::new(),
             });
         }
     }

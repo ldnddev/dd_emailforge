@@ -1,4 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type JsonExtra = BTreeMap<String, Value>;
+
+pub(crate) fn extra_is_empty(extra: &JsonExtra) -> bool {
+    extra.is_empty()
+}
 
 fn default_lang() -> String {
     "en".to_string()
@@ -53,6 +62,8 @@ pub struct Template {
     pub brand: Brand,
     pub head: Head,
     pub body: Body,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Template {
@@ -72,6 +83,7 @@ impl Template {
                 ..Head::default()
             },
             body: Body::default(),
+            extra: JsonExtra::new(),
         }
     }
 
@@ -103,6 +115,8 @@ pub struct Brand {
     pub button_background: String,
     #[serde(default = "default_btn_fg")]
     pub button_color: String,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for Brand {
@@ -114,6 +128,7 @@ impl Default for Brand {
             content_width: default_width(),
             button_background: default_btn_bg(),
             button_color: default_btn_fg(),
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -131,6 +146,8 @@ pub struct Head {
     pub css: String,
     #[serde(default)]
     pub css_inline: bool,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for Head {
@@ -142,6 +159,7 @@ impl Default for Head {
             json_ld: String::new(),
             css: String::new(),
             css_inline: false,
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -150,6 +168,8 @@ impl Default for Head {
 pub struct WebFont {
     pub name: String,
     pub href: String,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -160,6 +180,8 @@ pub struct Body {
     pub css_class: Option<String>,
     #[serde(default)]
     pub nodes: Vec<BodyNode>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -292,6 +314,8 @@ pub struct MjSection {
     pub css_class: Option<String>,
     #[serde(default)]
     pub children: Vec<SectionChild>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -322,6 +346,8 @@ pub struct MjColumn {
     pub css_class: Option<String>,
     #[serde(default)]
     pub components: Vec<ColumnChild>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -353,6 +379,8 @@ pub struct MjWrapper {
     pub css_class: Option<String>,
     #[serde(default)]
     pub children: Vec<BodyNode>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -369,6 +397,8 @@ pub struct MjGroup {
     pub css_class: Option<String>,
     #[serde(default)]
     pub children: Vec<MjColumn>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -401,6 +431,8 @@ pub struct MjText {
     pub height: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -453,6 +485,8 @@ pub struct MjButton {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -487,6 +521,8 @@ pub struct MjImage {
     pub rel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for MjImage {
@@ -507,6 +543,7 @@ impl Default for MjImage {
             target: None,
             rel: None,
             css_class: None,
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -527,6 +564,8 @@ pub struct MjDivider {
     pub padding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -537,6 +576,8 @@ pub struct MjSpacer {
     pub padding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for MjSpacer {
@@ -545,6 +586,7 @@ impl Default for MjSpacer {
             height: default_spacer_height(),
             padding: None,
             css_class: None,
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -573,6 +615,8 @@ pub struct MjSocial {
     pub css_class: Option<String>,
     #[serde(default)]
     pub elements: Vec<MjSocialElement>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for MjSocial {
@@ -589,6 +633,7 @@ impl Default for MjSocial {
             color: None,
             css_class: None,
             elements: Vec::new(),
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -609,6 +654,8 @@ pub struct MjSocialElement {
     pub alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 impl Default for MjSocialElement {
@@ -622,6 +669,7 @@ impl Default for MjSocialElement {
             icon_size: None,
             alt: None,
             css_class: None,
+            extra: JsonExtra::new(),
         }
     }
 }
@@ -654,6 +702,8 @@ pub struct MjTable {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -682,6 +732,8 @@ pub struct MjNavbar {
     pub css_class: Option<String>,
     #[serde(default)]
     pub links: Vec<MjNavbarLink>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -706,6 +758,8 @@ pub struct MjNavbarLink {
     pub padding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -730,6 +784,8 @@ pub struct MjAccordion {
     pub css_class: Option<String>,
     #[serde(default)]
     pub elements: Vec<MjAccordionElement>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -742,6 +798,8 @@ pub struct MjAccordionElement {
     pub background_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -762,6 +820,8 @@ pub struct MjCarousel {
     pub thumbnails: Thumbnails,
     #[serde(default)]
     pub images: Vec<MjCarouselImage>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -778,6 +838,8 @@ pub struct MjCarouselImage {
     pub border_radius: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css_class: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -810,6 +872,8 @@ pub struct MjHero {
     pub css_class: Option<String>,
     #[serde(default)]
     pub children: Vec<ColumnChild>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -824,6 +888,8 @@ pub struct EmailHeader {
     pub logo_width: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -838,6 +904,8 @@ pub struct EmailHero {
     pub subheading: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -852,6 +920,8 @@ pub struct EmailCta {
     pub button_href: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -870,6 +940,8 @@ pub struct EmailArticle {
     pub link_href: String,
     #[serde(default)]
     pub image_position: ImagePosition,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -886,6 +958,8 @@ pub struct EmailFooter {
     pub social: Vec<MjSocialElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copyright: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "extra_is_empty")]
+    pub extra: JsonExtra,
 }
 
 #[cfg(test)]
@@ -899,6 +973,7 @@ mod tests {
             name: "Raleway".to_string(),
             href: "https://fonts.googleapis.com/css2?family=Raleway:wght@400;700&display=swap"
                 .to_string(),
+            extra: Default::default(),
         });
         t.body.nodes = vec![
             BodyNode::EmailHeader(EmailHeader {
@@ -907,6 +982,7 @@ mod tests {
                 logo_href: Some("https://example.com".to_string()),
                 logo_width: "160px".to_string(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::EmailHero(EmailHero {
                 image_src: String::new(),
@@ -914,6 +990,7 @@ mod tests {
                 heading: "Hi".to_string(),
                 subheading: "There".to_string(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::MjSection(MjSection {
                 background_color: None,
@@ -1035,6 +1112,7 @@ mod tests {
                 button_label: "Shop".to_string(),
                 button_href: "https://example.com".to_string(),
                 background_color: None,
+                extra: Default::default(),
             }),
             BodyNode::EmailArticle(EmailArticle {
                 image_src: String::new(),
@@ -1044,6 +1122,7 @@ mod tests {
                 link_label: "More".to_string(),
                 link_href: "https://example.com".to_string(),
                 image_position: ImagePosition::Left,
+                extra: Default::default(),
             }),
             BodyNode::EmailFooter(EmailFooter {
                 company_name: "Acme".to_string(),
@@ -1052,6 +1131,7 @@ mod tests {
                 unsubscribe_href: "*|UNSUB|*".to_string(),
                 social: vec![],
                 copyright: Some("© Acme".to_string()),
+                extra: Default::default(),
             }),
         ];
         t
@@ -1083,13 +1163,14 @@ mod tests {
             heading: "H".to_string(),
             subheading: String::new(),
             background_color: None,
+            extra: Default::default(),
         });
         let v = serde_json::to_value(&node).unwrap();
         assert_eq!(v["type"], "email-hero");
     }
 
     #[test]
-    fn extra_keys_are_ignored() {
+    fn unknown_keys_still_load() {
         let raw = r#"{
             "version": 1,
             "name": "n",
@@ -1102,6 +1183,14 @@ mod tests {
         assert_eq!(t.head.title, "t");
         assert_eq!(t.lang, "en");
         assert_eq!(t.brand.content_width, 600);
+        assert_eq!(
+            t.head.extra.get("future").and_then(|value| value.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            t.body.extra.get("extra").and_then(|value| value.as_i64()),
+            Some(1)
+        );
     }
 
     #[test]

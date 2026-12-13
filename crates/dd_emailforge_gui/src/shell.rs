@@ -44,6 +44,7 @@ enum ConfirmKind {
     New,
     Open,
     InitSuggested,
+    SaveConflict,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,7 @@ pub struct Shell {
     template: Option<Template>,
     path: Option<PathBuf>,
     loaded_json: String,
+    disk_stamp: Option<u64>,
     outline_row: usize,
     validation: Vec<String>,
     validated: bool,
@@ -110,6 +112,7 @@ impl Shell {
             template: None,
             path: None,
             loaded_json: String::new(),
+            disk_stamp: None,
             outline_row: 0,
             validation: Vec::new(),
             validated: false,
@@ -355,6 +358,7 @@ impl Shell {
         match dd_emailforge::storage::load_template(&json) {
             Ok(template) => {
                 self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
+                self.disk_stamp = dd_emailforge::storage::read_stamp(&json).ok().flatten();
                 self.template = Some(template);
                 self.path = Some(json.clone());
                 self.outline_row = 0;
@@ -432,6 +436,10 @@ impl Shell {
     }
 
     fn confirm_key(&mut self, key: &str) {
+        if self.confirm == Some(ConfirmKind::SaveConflict) {
+            self.save_conflict_key(key);
+            return;
+        }
         match key {
             "enter" | "y" => {
                 let kind = self.confirm.take();
@@ -446,7 +454,7 @@ impl Shell {
                             self.create_starter(&path);
                         }
                     }
-                    None => {}
+                    Some(ConfirmKind::SaveConflict) | None => {}
                 }
             }
             "escape" | "n" => self.clear_confirm(),
@@ -492,13 +500,85 @@ impl Shell {
             self.toast("No path to save.".into());
             return;
         };
-        match dd_emailforge::storage::save_template(&path, &template) {
-            Ok(()) => {
+        match dd_emailforge::storage::save_template_if_stamp(&path, &template, self.disk_stamp) {
+            Ok(stamp) => {
+                self.disk_stamp = Some(stamp);
                 self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
                 self.toast(format!("Saved {}", path.display()));
             }
+            Err(dd_emailforge::storage::SaveError::Conflict) => {
+                self.suggested_init = None;
+                self.confirm_detail.clear();
+                self.confirm = Some(ConfirmKind::SaveConflict);
+            }
             Err(err) => self.toast(format!("Failed to save: {err:#}")),
         }
+    }
+
+    fn save_conflict_key(&mut self, key: &str) {
+        match key {
+            "r" => self.reload_from_disk(),
+            "c" => self.save_conflict_copy(),
+            "o" => self.overwrite_template(),
+            "escape" => self.clear_confirm(),
+            _ => {}
+        }
+    }
+
+    fn reload_from_disk(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        match dd_emailforge::storage::load_template(&path) {
+            Ok(template) => {
+                self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
+                self.disk_stamp = dd_emailforge::storage::read_stamp(&path).ok().flatten();
+                self.template = Some(template);
+                self.outline_row = 0;
+                self.validation.clear();
+                self.validated = false;
+                self.clear_confirm();
+                self.toast("Reloaded template.json".into());
+            }
+            Err(err) => self.toast(format!("Reload failed: {err}")),
+        }
+    }
+
+    fn save_conflict_copy(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let Some(template) = self.template.clone() else {
+            return;
+        };
+        let dest = dd_emailforge::storage::unused_copy_path(&path);
+        match dd_emailforge::storage::save_template(&dest, &template) {
+            Ok(()) => self.toast(format!("Saved a copy at {}", dest.display())),
+            Err(err) => self.toast(format!("Save a copy failed: {err:#}")),
+        }
+    }
+
+    fn overwrite_template(&mut self) {
+        let Some(template) = self.template.clone() else {
+            return;
+        };
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        match dd_emailforge::storage::save_template(&path, &template) {
+            Ok(()) => {
+                self.disk_stamp = dd_emailforge::storage::read_stamp(&path).ok().flatten();
+                self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
+                self.clear_confirm();
+                self.toast(format!("Overwrote {}", path.display()));
+            }
+            Err(err) => self.toast(format!("Overwrite failed: {err:#}")),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn template_name(&self) -> Option<String> {
+        self.template.as_ref().map(|template| template.name.clone())
     }
 
     fn validate_now(&mut self) {
@@ -1788,6 +1868,9 @@ fn confirm_message(kind: ConfirmKind) -> &'static str {
         ConfirmKind::New => "Unsaved changes. New template anyway?",
         ConfirmKind::Open => "Unsaved changes. Open another template anyway?",
         ConfirmKind::InitSuggested => "Create the template in a new folder?",
+        ConfirmKind::SaveConflict => {
+            "template.json changed on disk. r Reload, c Save a copy, o Overwrite, Esc keep editing."
+        }
     }
 }
 

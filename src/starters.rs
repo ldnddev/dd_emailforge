@@ -6,7 +6,8 @@ use clap::ValueEnum;
 
 use crate::model::{
     BodyNode, ColumnChild, EmailArticle, EmailCta, EmailFooter, EmailHeader, EmailHero,
-    ImagePosition, MjButton, MjColumn, MjSection, MjText, SectionChild, Template, WebFont,
+    ImagePosition, JsonExtra, MjButton, MjColumn, MjSection, MjText, SectionChild, Template,
+    WebFont,
 };
 use crate::storage;
 
@@ -275,6 +276,7 @@ fn header() -> EmailHeader {
         logo_href: Some("https://example.com".into()),
         logo_width: "160px".into(),
         background_color: None,
+        extra: JsonExtra::new(),
     }
 }
 
@@ -285,6 +287,7 @@ fn hero(heading: &str, subheading: &str) -> EmailHero {
         heading: heading.into(),
         subheading: subheading.into(),
         background_color: None,
+        extra: JsonExtra::new(),
     }
 }
 
@@ -295,6 +298,7 @@ fn cta(heading: &str, copy: &str, label: &str) -> EmailCta {
         button_label: label.into(),
         button_href: "https://example.com".into(),
         background_color: None,
+        extra: JsonExtra::new(),
     }
 }
 
@@ -307,6 +311,7 @@ fn article(title: &str, copy: &str) -> EmailArticle {
         link_label: "Read more".into(),
         link_href: "https://example.com".into(),
         image_position: ImagePosition::Top,
+        extra: JsonExtra::new(),
     }
 }
 
@@ -318,6 +323,7 @@ fn marketing_footer() -> EmailFooter {
         unsubscribe_href: "*|UNSUB|*".into(),
         social: Vec::new(),
         copyright: Some("© Example Co".into()),
+        extra: JsonExtra::new(),
     }
 }
 
@@ -329,6 +335,7 @@ fn transactional_footer() -> EmailFooter {
         unsubscribe_href: String::new(),
         social: Vec::new(),
         copyright: Some("© Example Co".into()),
+        extra: JsonExtra::new(),
     }
 }
 
@@ -356,6 +363,7 @@ fn welcome(name: &str) -> Template {
     t.head.fonts.push(WebFont {
         name: "Raleway".into(),
         href: RALEWAY_HREF.into(),
+        extra: JsonExtra::new(),
     });
     t.brand.font_family = "Raleway, Arial, Helvetica, sans-serif".into();
     t.body.nodes = vec![
