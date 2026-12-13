@@ -1563,6 +1563,125 @@ fn image_picker_writes_relative_path() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn open_email_header_form(dir: &std::path::Path) -> App {
+    let mut app = app_with_template();
+    app.path = Some(dir.join("template.json"));
+    app.selected_row = 2;
+    send_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    for c in "email-header".chars() {
+        send_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let idx = app
+        .tree_rows()
+        .iter()
+        .position(|r| r.label.contains("email-header"))
+        .expect("header row");
+    app.selected_row = idx;
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app
+}
+
+#[test]
+fn image_field_shows_ctrl_p_pick_image() {
+    let dir = unique_temp("img-hint");
+    let mut app = open_email_header_form(&dir);
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let text = buffer_text(&terminal);
+    assert!(text.contains("Ctrl+P Pick image"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn image_picker_stays_in_images_and_ignores_other_files() {
+    let dir = unique_temp("img-floor");
+    let images = dir.join("images");
+    std::fs::create_dir_all(&images).expect("mkdir");
+    std::fs::write(dir.join("template.json"), b"{}").expect("template");
+    std::fs::write(images.join("notes.txt"), b"nope").expect("txt");
+    std::fs::write(images.join("hero.png"), b"png").expect("png");
+    let mut app = open_email_header_form(&dir);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let text = buffer_text(&terminal);
+    assert!(text.contains("hero.png"), "{text}");
+    assert!(!text.contains("notes.txt"), "{text}");
+    assert!(!text.contains("template.json"), "{text}");
+    send_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::FormEdit { state, .. }) => {
+            assert_eq!(state.get("logo_src"), "images/hero.png");
+        }
+        other => panic!("Left walked out of images/: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn image_picker_letters_filter_even_when_empty() {
+    let dir = unique_temp("img-filter");
+    let images = dir.join("images");
+    std::fs::create_dir_all(&images).expect("mkdir");
+    std::fs::write(images.join("hero.png"), b"png").expect("png");
+    let mut app = open_email_header_form(&dir);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    for c in ['h', 'j', 'k', 'l'] {
+        send_key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    assert!(
+        matches!(app.modal, Some(Modal::ImagePicker { .. })),
+        "h/j/k/l should type a filter, not navigate"
+    );
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let text = buffer_text(&terminal);
+    assert!(text.contains("Filter: hjkl_"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn image_picker_empty_folder_explains_what_to_do() {
+    let dir = unique_temp("img-empty");
+    std::fs::create_dir_all(dir.join("images")).expect("mkdir");
+    std::fs::write(dir.join("template.json"), b"{}").expect("template");
+    let mut app = open_email_header_form(&dir);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let text = buffer_text(&terminal);
+    assert!(
+        text.contains("Add images to this folder, then refresh."),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn image_picker_picks_a_nested_name_with_a_hash() {
+    let dir = unique_temp("img-hash");
+    let nested = dir.join("images").join("nested");
+    std::fs::create_dir_all(&nested).expect("mkdir");
+    std::fs::write(nested.join("offer #1.png"), b"png").expect("png");
+    let mut app = open_email_header_form(&dir);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::FormEdit { state, .. }) => {
+            assert_eq!(state.get("logo_src"), "images/nested/offer #1.png");
+        }
+        other => panic!("expected the raw nested path, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn click_ascii_selects_body_node() {
     let mut app = app_with_one_column();

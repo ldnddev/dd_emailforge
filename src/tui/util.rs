@@ -85,6 +85,9 @@ pub(super) fn list_dir_entries(dir: &std::path::Path) -> Vec<DirEntryRow> {
             continue;
         }
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir && !is_supported_image_name(&name) {
+            continue;
+        }
         let row = DirEntryRow { name, is_dir };
         if is_dir {
             dirs.push(row);
@@ -96,6 +99,18 @@ pub(super) fn list_dir_entries(dir: &std::path::Path) -> Vec<DirEntryRow> {
     files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     dirs.extend(files);
     dirs
+}
+
+pub(super) fn is_supported_image_name(name: &str) -> bool {
+    matches!(
+        std::path::Path::new(name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
+    )
 }
 
 pub(super) fn filter_entries(entries: &[DirEntryRow], filter: &str) -> Vec<DirEntryRow> {

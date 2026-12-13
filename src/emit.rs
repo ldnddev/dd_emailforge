@@ -1164,6 +1164,7 @@ pub(crate) fn rewrite_src(src: &str, t: &Template, mode: &EmitMode) -> anyhow::R
     } else {
         format!("images/{rel}")
     };
+    let rel = encode_image_path(&rel);
     match mode {
         EmitMode::Preview { origin } => {
             let origin = origin.trim_end_matches('/');
@@ -1233,6 +1234,29 @@ pub(crate) fn unsupported_image_scheme(src: &str) -> bool {
     s.split(['/', '?', '#'])
         .next()
         .is_some_and(|head| head.contains(':'))
+}
+
+/// Percent-encode each path segment. Slashes stay separators. Unreserved
+/// characters (RFC 3986) stay literal. `%`, space, `#`, and `?` are encoded
+/// so a browser does not treat them as URL delimiters.
+fn encode_image_path(rel: &str) -> String {
+    let mut out = String::with_capacity(rel.len());
+    for (i, segment) in rel.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        for b in segment.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                out.push(b as char);
+            } else {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
 }
 
 fn is_numeric_port(port: &str) -> bool {
@@ -1716,6 +1740,26 @@ mod tests {
         let mut http_base = t.clone();
         http_base.base_url = "http://cdn.example.com/".into();
         assert!(rewrite_src("images/a.png", &http_base, &EmitMode::Export).is_err());
+        assert_eq!(
+            rewrite_src("images/offers/offer #1.png", &t, &EmitMode::Export).unwrap(),
+            "https://cdn.example.com/images/offers/offer%20%231.png"
+        );
+        assert_eq!(
+            rewrite_src("images/intro?2026.png", &t, &preview).unwrap(),
+            "http://127.0.0.1:48712/images/intro%3F2026.png"
+        );
+        assert_eq!(
+            rewrite_src("images/100%.png", &t, &EmitMode::Export).unwrap(),
+            "https://cdn.example.com/images/100%25.png"
+        );
+        assert_eq!(
+            rewrite_src("images/my offers/東京.png", &t, &EmitMode::Export).unwrap(),
+            "https://cdn.example.com/images/my%20offers/%E6%9D%B1%E4%BA%AC.png"
+        );
+        assert_eq!(
+            rewrite_src("https://cdn.example.com/a b.png?x=1#y", &t, &preview).unwrap(),
+            "https://cdn.example.com/a b.png?x=1#y"
+        );
     }
 
     #[test]

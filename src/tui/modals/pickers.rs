@@ -83,10 +83,6 @@ impl App {
                 state.selected = state.selected.saturating_sub(1);
                 Some(ModalResult::Continue)
             }
-            KeyCode::Char('k') if state.filter.is_empty() => {
-                state.selected = state.selected.saturating_sub(1);
-                Some(ModalResult::Continue)
-            }
             KeyCode::Down => {
                 let entries = list_dir_entries(&state.cwd);
                 let filtered = filter_entries(&entries, &state.filter);
@@ -95,30 +91,11 @@ impl App {
                 }
                 Some(ModalResult::Continue)
             }
-            KeyCode::Char('j') if state.filter.is_empty() => {
-                let entries = list_dir_entries(&state.cwd);
-                let filtered = filter_entries(&entries, &state.filter);
-                if !filtered.is_empty() {
-                    state.selected = (state.selected + 1).min(filtered.len() - 1);
-                }
-                Some(ModalResult::Continue)
-            }
             KeyCode::Left => {
-                if state.cwd != state.root {
+                let floor = image_picker_floor(&state.root);
+                if state.cwd != floor {
                     if let Some(parent) = state.cwd.parent() {
-                        if parent.starts_with(&state.root) || parent == state.root {
-                            state.cwd = parent.to_path_buf();
-                            state.filter.clear();
-                            state.selected = 0;
-                        }
-                    }
-                }
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char('h') if state.filter.is_empty() => {
-                if state.cwd != state.root {
-                    if let Some(parent) = state.cwd.parent() {
-                        if parent.starts_with(&state.root) || parent == state.root {
+                        if parent.starts_with(&floor) || parent == floor {
                             state.cwd = parent.to_path_buf();
                             state.filter.clear();
                             state.selected = 0;
@@ -131,18 +108,14 @@ impl App {
                 self.image_picker_descend_or_pick();
                 Some(ModalResult::Continue)
             }
-            KeyCode::Char('l') if state.filter.is_empty() => {
-                self.image_picker_descend_or_pick();
-                Some(ModalResult::Continue)
-            }
             KeyCode::Backspace => {
                 state.filter.pop();
                 state.selected = 0;
                 Some(ModalResult::Continue)
             }
+            // Letters always filter, including h/j/k/l, even when the query is empty.
             KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && (c.is_alphanumeric() || c == '-' || c == '_' || c == '.') =>
+                if !key.modifiers.contains(KeyModifiers::CONTROL) && image_filter_char(c) =>
             {
                 state.filter.push(c);
                 state.selected = 0;
@@ -234,4 +207,16 @@ impl App {
 
 pub(super) fn is_image_url_field(field_id: &str) -> bool {
     field_id.contains("src") || field_id == "background_url"
+}
+
+fn image_picker_floor(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("images")
+}
+
+fn image_filter_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(
+            c,
+            ' ' | '-' | '_' | '.' | '#' | '%' | '?' | '+' | '(' | ')' | '\'' | ','
+        )
 }

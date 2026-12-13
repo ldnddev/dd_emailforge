@@ -317,9 +317,9 @@ impl App {
         }
 
         let help_rect = Rect::new(inner.x, inner.y, inner.width, 1);
-        let focused_kind = state.form.fields.get(state.focused_field).map(|f| &f.kind);
-        let (leading, trailing): (&[&str], &[&str]) = match focused_kind {
-            Some(editform::FieldKind::Textarea { .. }) => (
+        let focused = state.form.fields.get(state.focused_field);
+        let (leading, trailing): (&[&str], &[&str]) = match focused {
+            Some(field) if matches!(field.kind, editform::FieldKind::Textarea { .. }) => (
                 &[
                     "Tab/Up/Down: line",
                     "Home/End",
@@ -328,10 +328,19 @@ impl App {
                 ],
                 &["Ctrl+S: save", "Esc: cancel"],
             ),
-            Some(editform::FieldKind::Checkboxes { .. }) => (
+            Some(field) if matches!(field.kind, editform::FieldKind::Checkboxes { .. }) => (
                 &["Tab/Up/Down: navigate", "←/→: move", "Space: toggle"],
                 &["Ctrl+S: save", "Esc: cancel"],
             ),
+            Some(field)
+                if matches!(field.kind, editform::FieldKind::Url { .. })
+                    && super::pickers::is_image_url_field(field.id) =>
+            {
+                (
+                    &["Tab/Up/Down: navigate", "Ctrl+P Pick image"],
+                    &["Ctrl+S: save", "Esc: cancel"],
+                )
+            }
             _ => (
                 &["Tab/Up/Down: navigate", "←/→: cycle enum", "paste"],
                 &["Ctrl+S: save", "Esc: cancel"],
@@ -440,6 +449,16 @@ impl App {
                 if let Some(hint) = field.hint {
                     label_spans.push(Span::styled(
                         format!("  {hint}"),
+                        Style::default()
+                            .fg(self.theme.text_secondary)
+                            .bg(self.theme.modal_background),
+                    ));
+                }
+                if matches!(field.kind, editform::FieldKind::Url { .. })
+                    && super::pickers::is_image_url_field(field.id)
+                {
+                    label_spans.push(Span::styled(
+                        "  Ctrl+P Pick image",
                         Style::default()
                             .fg(self.theme.text_secondary)
                             .bg(self.theme.modal_background),
@@ -1006,7 +1025,16 @@ impl App {
         } else {
             0
         };
-        if filtered.is_empty() {
+        if entries.is_empty() {
+            frame.render_widget(
+                Paragraph::new("Add images to this folder, then refresh.").style(
+                    Style::default()
+                        .fg(self.theme.text_secondary)
+                        .bg(self.theme.modal_background),
+                ),
+                Rect::new(content_x, body_y, content_w, 1),
+            );
+        } else if filtered.is_empty() {
             frame.render_widget(
                 Paragraph::new("(no matches)").style(
                     Style::default()
