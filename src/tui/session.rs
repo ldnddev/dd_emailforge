@@ -141,6 +141,9 @@ impl App {
         self.details_scroll = 0;
         self.modal = None;
         self.form_textarea_expanded = false;
+        self.form_baseline = None;
+        self.quit_hold = None;
+        self.quit_after_save = false;
         self.paused_form_edit_modal = None;
         self.details_sync_id = None;
     }
@@ -176,6 +179,7 @@ impl App {
             .map(|f| state.get(f.id).chars().count())
             .unwrap_or(0);
         self.form_textarea_expanded = false;
+        self.form_baseline = Some(super::modals::form_value_fp(&state));
         self.modal = Some(Modal::FormEdit {
             cursor: id,
             state,

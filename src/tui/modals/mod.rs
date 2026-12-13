@@ -5,7 +5,7 @@ mod form_edit;
 mod paint;
 mod pickers;
 
-pub(in crate::tui) use form_edit::DrillFrame;
+pub(in crate::tui) use form_edit::{DrillFrame, collapse_form, form_value_fp};
 
 #[derive(Debug)]
 pub(in crate::tui) enum Modal {
@@ -27,6 +27,8 @@ pub(in crate::tui) enum Modal {
         on_confirm: ConfirmKind,
     },
     SaveConflict,
+    /// Save and quit, discard, or keep editing. Ctrl+Q does not choose.
+    QuitPrompt,
     ValidationErrors {
         errors: Vec<crate::validate::ValidateIssue>,
         scroll_offset: usize,
@@ -70,7 +72,6 @@ pub(in crate::tui) enum ImagePickBinding {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum ConfirmKind {
-    QuitUnsaved,
     OpenUnsaved,
     NewUnsaved,
 }

@@ -140,6 +140,17 @@ pub fn run_tui(path: Option<PathBuf>) -> anyhow::Result<()> {
     run_res
 }
 
+struct QuitHold {
+    modal: Option<Modal>,
+    paused_form_edit_modal: Option<Modal>,
+    form_textarea_expanded: bool,
+}
+
+enum PendingNotice {
+    Toast { level: ToastLevel, message: String },
+    Modal(Modal),
+}
+
 pub(super) struct App {
     template: Option<Template>,
     path: Option<PathBuf>,
@@ -173,6 +184,13 @@ pub(super) struct App {
     save_conflict: bool,
     save_retry_at: Option<std::time::Instant>,
     save_backoff: Duration,
+    /// Field values of the form when it was opened. Cursor and scroll are not part of it.
+    form_baseline: Option<String>,
+    /// Modal hidden under the quit dialog, restored on Esc or a failed save.
+    quit_hold: Option<QuitHold>,
+    quit_after_save: bool,
+    /// Export and watch errors that arrived while a modal was open.
+    pending_notices: Vec<PendingNotice>,
     preview: Option<crate::preview::PreviewSession>,
     export_rx: Option<std::sync::mpsc::Receiver<export::ExportJobResult>>,
     pane: tree::PaneFocus,
@@ -253,6 +271,10 @@ impl App {
             save_conflict: false,
             save_retry_at: None,
             save_backoff: Duration::from_secs(2),
+            form_baseline: None,
+            quit_hold: None,
+            quit_after_save: false,
+            pending_notices: Vec::new(),
             preview: None,
             export_rx: None,
             pane: tree::PaneFocus::Structure,
@@ -299,6 +321,9 @@ impl App {
             let before = self.toasts.len();
             self.prune_toasts();
             if self.toasts.len() != before {
+                needs_draw = true;
+            }
+            if self.flush_pending_notices() {
                 needs_draw = true;
             }
 
@@ -587,14 +612,187 @@ impl App {
     }
 
     pub(super) fn request_quit(&mut self) {
-        if self.dirty {
-            self.modal = Some(Modal::ConfirmPrompt {
-                message: "Unsaved changes. Quit anyway?".to_string(),
-                on_confirm: ConfirmKind::QuitUnsaved,
-            });
-        } else {
-            self.should_quit = true;
+        if matches!(self.modal, Some(Modal::QuitPrompt)) {
+            return;
         }
+        if !self.dirty && !self.authoring_draft_open() {
+            self.should_quit = true;
+            return;
+        }
+        self.quit_hold = Some(QuitHold {
+            modal: self.modal.take(),
+            paused_form_edit_modal: self.paused_form_edit_modal.take(),
+            form_textarea_expanded: self.form_textarea_expanded,
+        });
+        self.form_textarea_expanded = false;
+        self.modal = Some(Modal::QuitPrompt);
+    }
+
+    fn authoring_draft_open(&self) -> bool {
+        let Some(baseline) = self.form_baseline.clone() else {
+            return false;
+        };
+        let Some((state, drill_stack)) = self.open_authoring_form() else {
+            return false;
+        };
+        let current =
+            modals::form_value_fp(&modals::collapse_form(state.clone(), drill_stack.clone()));
+        current != baseline
+    }
+
+    fn open_authoring_form(
+        &self,
+    ) -> Option<(
+        &crate::tui::editform::EditFormState,
+        &Vec<modals::DrillFrame>,
+    )> {
+        let modal = match &self.modal {
+            Some(Modal::FormEdit { .. }) => self.modal.as_ref(),
+            Some(Modal::ImagePicker { .. }) => self.paused_form_edit_modal.as_ref(),
+            _ => None,
+        };
+        match modal {
+            Some(Modal::FormEdit {
+                state, drill_stack, ..
+            }) => Some((state, drill_stack)),
+            _ => None,
+        }
+    }
+
+    fn restore_quit_hold(&mut self) {
+        if let Some(hold) = self.quit_hold.take() {
+            self.modal = hold.modal;
+            self.paused_form_edit_modal = hold.paused_form_edit_modal;
+            self.form_textarea_expanded = hold.form_textarea_expanded;
+        } else {
+            self.modal = None;
+        }
+    }
+
+    fn save_and_quit(&mut self) {
+        let Some(hold) = self.quit_hold.take() else {
+            self.modal = None;
+            self.should_quit = true;
+            return;
+        };
+        if let Err(err) = self.apply_held_authoring(&hold) {
+            self.push_toast(ToastLevel::Warning, format!("Save failed: {err}"));
+            self.quit_hold = Some(hold);
+            self.restore_quit_hold();
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            self.quit_after_save = true;
+            self.quit_hold = Some(hold);
+            self.modal = Some(Modal::SavePrompt {
+                path: "template.json".to_string(),
+            });
+            return;
+        };
+        self.modal = None;
+        match self.commit_save_with_backup(&path) {
+            Ok(()) => {
+                self.push_toast(ToastLevel::Success, format!("Saved {}", path.display()));
+                self.modal = None;
+                self.quit_hold = None;
+                self.should_quit = true;
+            }
+            Err(err) => {
+                let conflict = self.save_conflict;
+                self.quit_hold = Some(hold);
+                self.restore_quit_hold();
+                if conflict {
+                    self.push_toast(
+                        ToastLevel::Warning,
+                        "template.json changed on disk. Press s to choose Reload, Save a copy, or Overwrite.",
+                    );
+                } else {
+                    self.note_save_failed(std::time::Instant::now());
+                    self.push_toast(ToastLevel::Error, format!("Failed to save: {err}"));
+                }
+            }
+        }
+    }
+
+    fn apply_held_authoring(&mut self, hold: &QuitHold) -> anyhow::Result<()> {
+        let Some(Modal::FormEdit {
+            state,
+            cursor,
+            drill_stack,
+            ..
+        }) = authoring_modal(hold)
+        else {
+            return Ok(());
+        };
+        let state = modals::collapse_form(state.clone(), drill_stack.clone());
+        let cursor = cursor.clone();
+        self.push_undo();
+        let applied = match self.template.as_mut() {
+            Some(template) => crate::tui::cursor::apply_form(template, &cursor, &state),
+            None => anyhow::bail!("no template open"),
+        };
+        match applied {
+            Ok(()) => {
+                self.mark_dirty_if_changed();
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(prev) = self.undo_stack.pop() {
+                    self.template = Some(prev);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub(super) fn template_label(&self) -> String {
+        if let Some(name) = self
+            .template
+            .as_ref()
+            .map(|template| template.name.trim())
+            .filter(|name| !name.is_empty())
+        {
+            return name.to_string();
+        }
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "template".to_string())
+    }
+
+    fn queue_notice(&mut self, notice: PendingNotice) {
+        self.pending_notices.push(notice);
+    }
+
+    pub(super) fn flush_pending_notices(&mut self) -> bool {
+        if self.modal.is_some() || self.pending_notices.is_empty() {
+            return false;
+        }
+        let notices = std::mem::take(&mut self.pending_notices);
+        let mut changed = false;
+        for notice in notices {
+            match notice {
+                PendingNotice::Toast { level, message } => {
+                    self.push_toast(level, message);
+                    changed = true;
+                }
+                PendingNotice::Modal(modal) => {
+                    self.modal = Some(modal);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
+fn authoring_modal(hold: &QuitHold) -> Option<&Modal> {
+    match &hold.modal {
+        Some(Modal::FormEdit { .. }) => hold.modal.as_ref(),
+        Some(Modal::ImagePicker { .. }) => hold.paused_form_edit_modal.as_ref(),
+        _ => None,
     }
 }
 

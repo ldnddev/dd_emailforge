@@ -758,11 +758,13 @@ fn dirty_ctrl_q_opens_confirm() {
     assert!(app.dirty);
     send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
     assert!(!app.should_quit);
-    match &app.modal {
-        Some(Modal::ConfirmPrompt { .. }) => {}
-        other => panic!("expected ConfirmPrompt, got {other:?}"),
-    }
+    assert!(matches!(app.modal, Some(Modal::QuitPrompt)));
     send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(!app.should_quit);
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(!app.should_quit);
+    assert!(matches!(app.modal, Some(Modal::QuitPrompt)));
+    send_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
     assert!(app.should_quit);
 }
 
@@ -2344,5 +2346,198 @@ fn failed_autosave_keeps_dirty_and_waits() {
     let wake = app.next_wake(now).expect("retry is scheduled");
     assert_ne!(wake, std::time::Duration::ZERO);
     assert!(wake >= std::time::Duration::from_secs(1), "{wake:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn untouched_form_quits_without_a_prompt() {
+    let mut app = app_with_template();
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(app.should_quit);
+    assert!(!matches!(app.modal, Some(Modal::QuitPrompt)));
+}
+
+#[test]
+fn quit_keeps_an_unapplied_form_until_discard() {
+    let mut app = app_with_template();
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('Q'), KeyModifiers::SHIFT);
+    if let Some(Modal::FormEdit {
+        state,
+        drill_stack,
+        cursor_pos,
+        scroll_offset,
+        ..
+    }) = &mut app.modal
+    {
+        let parent = state.clone();
+        drill_stack.push(super::modals::DrillFrame {
+            parent_state: parent,
+            parent_cursor_pos: 3,
+            parent_scroll_offset: 2,
+            subform_field_id: "fonts".into(),
+            item_idx: 0,
+        });
+        state.set("name", "draft-name");
+        *cursor_pos = 9;
+        *scroll_offset = 4;
+    } else {
+        panic!("expected a form");
+    }
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(!app.should_quit);
+    assert!(matches!(app.modal, Some(Modal::QuitPrompt)));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::FormEdit {
+            state,
+            drill_stack,
+            cursor_pos,
+            scroll_offset,
+            ..
+        }) => {
+            assert_eq!(state.get("name"), "draft-name");
+            assert_eq!(drill_stack.len(), 1);
+            assert_eq!(*cursor_pos, 9);
+            assert_eq!(*scroll_offset, 4);
+            assert_eq!(drill_stack[0].parent_cursor_pos, 3);
+            assert_eq!(drill_stack[0].parent_scroll_offset, 2);
+        }
+        other => panic!("expected the form back, got {other:?}"),
+    }
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn save_and_quit_writes_the_open_form() {
+    let dir = unique_temp("save-quit");
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("template.json");
+    let template = crate::model::Template::minimal();
+    crate::storage::save_template(&json, &template).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(template),
+        Some(json.clone()),
+    );
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('Q'), KeyModifiers::SHIFT);
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(app.should_quit, "save and quit should leave");
+    let written = std::fs::read_to_string(&json).unwrap();
+    assert!(written.contains("welcomeQ"), "{written}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_save_and_quit_restores_the_form() {
+    let dir = unique_temp("save-quit-fail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(crate::model::Template::minimal()),
+        Some(dir.clone()),
+    );
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('Q'), KeyModifiers::SHIFT);
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(!app.should_quit);
+    match &app.modal {
+        Some(Modal::FormEdit { state, .. }) => assert_eq!(state.get("name"), "welcomeQ"),
+        other => panic!("expected the form back, got {other:?}"),
+    }
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.level == ToastLevel::Error)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_error_waits_until_the_form_closes() {
+    let mut app = app_with_template();
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.export_rx = Some(rx);
+    tx.send(super::export::ExportJobResult::Err(
+        crate::mjml::MjmlError::Compile {
+            stderr: "boom".into(),
+        },
+    ))
+    .unwrap();
+    assert!(app.drain_export());
+    assert!(
+        matches!(app.modal, Some(Modal::FormEdit { .. })),
+        "compile error must not replace the form"
+    );
+    assert!(!app.flush_pending_notices());
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.flush_pending_notices());
+    match &app.modal {
+        Some(Modal::MjmlCompileError { stderr, .. }) => assert!(stderr.contains("boom")),
+        other => panic!("expected the queued compile error, got {other:?}"),
+    }
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| { toast.message.contains("welcome") && toast.message.contains("MJML") })
+    );
+}
+
+#[test]
+fn quit_restores_an_image_picker_over_a_draft() {
+    let dir = unique_temp("quit-picker");
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    let json = dir.join("template.json");
+    let mut template = crate::model::Template::minimal();
+    template
+        .body
+        .nodes
+        .push(crate::model::BodyNode::EmailHeader(
+            crate::model::EmailHeader {
+                logo_src: String::new(),
+                logo_alt: String::new(),
+                logo_href: None,
+                logo_width: "160px".into(),
+                background_color: None,
+                extra: Default::default(),
+            },
+        ));
+    crate::storage::save_template(&json, &template).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(template),
+        Some(json),
+    );
+    let idx = app
+        .tree_rows()
+        .iter()
+        .position(|row| row.label.contains("email-header"))
+        .expect("header row");
+    app.selected_row = idx;
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    assert!(matches!(app.modal, Some(Modal::ImagePicker { .. })));
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(matches!(app.modal, Some(Modal::QuitPrompt)));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(matches!(app.modal, Some(Modal::ImagePicker { .. })));
+    send_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::FormEdit { state, .. }) => assert_eq!(state.get("logo_src"), "x"),
+        other => panic!("expected the draft form, got {other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -49,7 +49,10 @@ impl App {
         let footer = Paragraph::new(footer_text).style(self.theme.app_shell);
         frame.render_widget(footer, root[2]);
 
-        let confirm_up = matches!(self.modal, Some(Modal::ConfirmPrompt { .. }));
+        let confirm_up = matches!(
+            self.modal,
+            Some(Modal::ConfirmPrompt { .. } | Modal::QuitPrompt)
+        );
         if !confirm_up {
             self.render_modal(frame);
         }

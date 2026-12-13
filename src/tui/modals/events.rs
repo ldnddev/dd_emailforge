@@ -17,7 +17,10 @@ impl App {
 
         if let Event::Key(key) = &evt {
             if matches!(key.code, KeyCode::F(1) | KeyCode::F(2))
-                && !matches!(self.modal, Some(Modal::ConfirmPrompt { .. }))
+                && !matches!(
+                    self.modal,
+                    Some(Modal::ConfirmPrompt { .. } | Modal::QuitPrompt)
+                )
             {
                 self.toggle_settings();
                 return Some(ModalResult::Continue);
@@ -34,6 +37,7 @@ impl App {
                 Modal::NewPrompt { .. } => self.handle_new_prompt_event(key),
                 Modal::ConfirmPrompt { .. } => self.handle_confirm_prompt_event(key),
                 Modal::SaveConflict => self.handle_save_conflict_event(key),
+                Modal::QuitPrompt => self.handle_quit_prompt_event(key),
                 Modal::ValidationErrors { .. } => self.handle_validation_errors_event(key),
                 Modal::MjmlMissing { .. } => self.handle_load_error_event(key),
                 Modal::MjmlCompileError { .. } => self.handle_compile_error_event(key),
@@ -96,6 +100,10 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.push_toast(ToastLevel::Info, "Save cancelled.");
+                if self.quit_after_save {
+                    self.quit_after_save = false;
+                    self.restore_quit_hold();
+                }
                 Some(ModalResult::CloseCancel)
             }
             KeyCode::Enter | KeyCode::Char('s')
@@ -117,6 +125,11 @@ impl App {
                             ToastLevel::Success,
                             format!("Saved {}", path_buf.display()),
                         );
+                        if self.quit_after_save {
+                            self.quit_after_save = false;
+                            self.quit_hold = None;
+                            self.should_quit = true;
+                        }
                         Some(ModalResult::CloseSuccess)
                     }
                 }
@@ -148,10 +161,6 @@ impl App {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 match kind {
-                    ConfirmKind::QuitUnsaved => {
-                        self.should_quit = true;
-                        self.modal = None;
-                    }
                     ConfirmKind::NewUnsaved => self.open_new_prompt(),
                     ConfirmKind::OpenUnsaved => self.open_open_prompt(),
                 }
@@ -160,6 +169,26 @@ impl App {
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.modal = None;
                 self.push_toast(ToastLevel::Info, "Cancelled.");
+                Some(ModalResult::CloseCancel)
+            }
+            _ => Some(ModalResult::Continue),
+        }
+    }
+
+    fn handle_quit_prompt_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
+        match key.code {
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                self.save_and_quit();
+                Some(ModalResult::Continue)
+            }
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                self.quit_hold = None;
+                self.modal = None;
+                self.should_quit = true;
+                Some(ModalResult::CloseSuccess)
+            }
+            KeyCode::Esc => {
+                self.restore_quit_hold();
                 Some(ModalResult::CloseCancel)
             }
             _ => Some(ModalResult::Continue),

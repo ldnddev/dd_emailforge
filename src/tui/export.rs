@@ -89,7 +89,10 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.export_rx = None;
-                self.push_toast(ToastLevel::Error, "Export failed: compiler thread exited.");
+                self.report_background_error(
+                    ToastLevel::Error,
+                    "Export failed: compiler thread exited.",
+                );
                 true
             }
         }
@@ -110,17 +113,54 @@ impl App {
                 }
             }
             ExportJobResult::Err(MjmlError::NotFound { searched }) => {
-                self.modal = Some(Modal::MjmlMissing { searched });
+                let name = self.template_label();
+                self.present_or_queue(
+                    PendingNotice::Toast {
+                        level: ToastLevel::Error,
+                        message: format!("{name}: MJML compiler was not found"),
+                    },
+                    Modal::MjmlMissing { searched },
+                );
             }
             ExportJobResult::Err(MjmlError::Compile { stderr }) => {
-                self.modal = Some(Modal::MjmlCompileError { stderr, scroll: 0 });
+                self.present_or_queue(
+                    PendingNotice::Toast {
+                        level: ToastLevel::Error,
+                        message: format!("{}: MJML compile failed", self.template_label()),
+                    },
+                    Modal::MjmlCompileError { stderr, scroll: 0 },
+                );
             }
             ExportJobResult::Err(e) => {
-                self.modal = Some(Modal::MjmlCompileError {
-                    stderr: e.to_string(),
-                    scroll: 0,
-                });
+                self.present_or_queue(
+                    PendingNotice::Toast {
+                        level: ToastLevel::Error,
+                        message: format!("{}: {e}", self.template_label()),
+                    },
+                    Modal::MjmlCompileError {
+                        stderr: e.to_string(),
+                        scroll: 0,
+                    },
+                );
             }
+        }
+    }
+
+    fn present_or_queue(&mut self, toast: PendingNotice, modal: Modal) {
+        if self.modal.is_some() {
+            self.queue_notice(toast);
+            self.queue_notice(PendingNotice::Modal(modal));
+        } else {
+            self.modal = Some(modal);
+        }
+    }
+
+    fn report_background_error(&mut self, level: ToastLevel, message: impl Into<String>) {
+        let message = format!("{}: {}", self.template_label(), message.into());
+        if self.modal.is_some() {
+            self.queue_notice(PendingNotice::Toast { level, message });
+        } else {
+            self.push_toast(level, message);
         }
     }
 
@@ -237,12 +277,23 @@ impl App {
                 }
             }
         }
-        if let Some(line) = lines.pop() {
-            self.push_toast(ToastLevel::Warning, line);
-            true
-        } else {
-            false
+        if lines.is_empty() {
+            return false;
         }
+        if self.modal.is_some() {
+            for line in lines {
+                self.queue_notice(PendingNotice::Toast {
+                    level: ToastLevel::Warning,
+                    message: format!("{}: {line}", self.template_label()),
+                });
+            }
+        } else if let Some(line) = lines.pop() {
+            self.push_toast(
+                ToastLevel::Warning,
+                format!("{}: {line}", self.template_label()),
+            );
+        }
+        true
     }
 
     pub(in crate::tui) fn write_mjml_sidecar(&self) {

@@ -37,6 +37,16 @@ impl App {
                     "Enter: create  |  Esc: cancel",
                 );
             }
+            Modal::QuitPrompt => {
+                self.render_message_modal(
+                    frame,
+                    " Quit ",
+                    "This template has unsaved edits.\n\
+                     Save and quit writes template.json.\n\
+                     Discard leaves the file unchanged.",
+                    "s Save and quit   d Discard   Esc Keep editing",
+                );
+            }
             Modal::SaveConflict => {
                 self.render_message_modal(
                     frame,

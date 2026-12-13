@@ -29,7 +29,10 @@ impl App {
             return Ok(false);
         }
 
-        if matches!(self.modal, Some(Modal::ConfirmPrompt { .. })) {
+        if matches!(
+            self.modal,
+            Some(Modal::ConfirmPrompt { .. } | Modal::QuitPrompt)
+        ) {
             let _ = self.handle_modal_event(evt);
             return Ok(true);
         }

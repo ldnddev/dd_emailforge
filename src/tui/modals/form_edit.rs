@@ -1,6 +1,51 @@
 //! FormEdit key handling, drill-down, and field edits.
 use super::super::*;
 
+pub(in crate::tui) fn form_value_fp(state: &super::super::editform::EditFormState) -> String {
+    let mut out = String::new();
+    let mut keys: Vec<_> = state.values.keys().cloned().collect();
+    keys.sort();
+    for key in keys {
+        out.push_str(&key);
+        out.push('=');
+        out.push_str(state.values.get(&key).map(String::as_str).unwrap_or(""));
+        out.push('\n');
+    }
+    let mut subs: Vec<_> = state.sub_state.keys().cloned().collect();
+    subs.sort();
+    for key in subs {
+        out.push_str(&key);
+        out.push('[');
+        if let Some(items) = state.sub_state.get(&key) {
+            for item in items {
+                out.push_str(&form_value_fp(item));
+                out.push('|');
+            }
+        }
+        out.push(']');
+    }
+    out
+}
+
+/// Fold drilled subforms back into the parent so a value check matches the opened form.
+pub(in crate::tui) fn collapse_form(
+    mut state: super::super::editform::EditFormState,
+    drill_stack: Vec<DrillFrame>,
+) -> super::super::editform::EditFormState {
+    let mut drill_stack = drill_stack;
+    while let Some(frame) = drill_stack.pop() {
+        let mut parent = frame.parent_state;
+        let items = parent.sub_state.entry(frame.subform_field_id).or_default();
+        if frame.item_idx < items.len() {
+            items[frame.item_idx] = state;
+        } else {
+            items.push(state);
+        }
+        state = parent;
+    }
+    state
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::tui) struct DrillFrame {
     pub parent_state: super::super::editform::EditFormState,
