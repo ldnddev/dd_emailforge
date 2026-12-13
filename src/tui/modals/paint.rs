@@ -72,8 +72,8 @@ impl App {
             } => {
                 self.render_validation_errors_modal(frame, errors, *scroll_offset);
             }
-            Modal::MjmlMissing { searched } => {
-                let msg = crate::mjml::not_found_message(searched);
+            Modal::MjmlMissing { root, searched } => {
+                let msg = crate::mjml::not_found_message(root, searched);
                 self.render_message_modal(frame, " MJML not found ", &msg, "Enter / Esc: dismiss");
             }
             Modal::MjmlCompileError { stderr, scroll } => {

@@ -28,9 +28,10 @@ Honors `PREFIX`, `BIN_DIR`, `CONFIG_DIR`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`
 
 ```bash
 dd_emailforge init ./my-email --from welcome
+cd my-email
 # only if mjml is not already on PATH:
-cd my-email && npm install
-dd_emailforge ./my-email
+npm install
+dd_emailforge .
 ```
 
 `dd_emailforge` is the app: a path, or bare (reopens the last template). `n` New and `o` Open work inside it. A directory argument means `dir/template.json`. Starters: `welcome` (default) · `newsletter` · `promo` · `transactional`.
@@ -85,7 +86,7 @@ flowchart TD
   http --> browser["browser: 600px and 320px"]
 ```
 
-`Shift+E` validates, writes MJML, and compiles off the UI thread. `p` starts `mjml -w` and opens the browser immediately; the wrapper shows `compiling…` until the HTML file appears. Autosave rewrites `template.json` after 2 seconds. Manual `s` also writes `template.json.backup`. FormEdit save, undo, and redo refresh `template.mjml` right away so a running preview updates.
+`Shift+E` validates, writes a snapshot, and compiles off the UI thread. `template.mjml` and `template.html` are replaced together only after that compile produces HTML. `p` writes `.preview/template.mjml`, starts `mjml -w` onto `.preview/template.html`, and opens the browser immediately; the wrapper shows `compiling…` until the HTML file appears. Autosave rewrites `template.json` after 2 seconds. Manual `s` also writes `template.json.backup`. FormEdit save, undo, and redo refresh `.preview/template.mjml` while a preview is running.
 
 The compiler is the `mjml` binary in `{template}/node_modules/.bin` when that file exists, otherwise `mjml` on `PATH`. Includes are off. Validation level is strict.
 
@@ -138,7 +139,7 @@ flowchart TD
   crate --> themeTests["tests/theme.rs · LICENSE · README.md"]
 ```
 
-`target/` is cargo output and is gitignored. A template folder you create with `init` is not part of this repo. It holds `template.json`, `images/`, `package.json`, and, after export or preview, `template.mjml`, `template.html`, and `.preview/`.
+`target/` is cargo output and is gitignored. A template folder you create with `init` is not part of this repo. It holds `template.json`, `images/`, and `package.json`. A successful export adds `template.mjml` and `template.html`. Preview writes `.preview/template.mjml` and `.preview/template.html`.
 
 ## Docs
 

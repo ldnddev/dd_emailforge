@@ -207,17 +207,34 @@ fn cmd_export(path: &PathBuf, out: Option<&std::path::Path>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mjml_path = out_dir.join("template.mjml");
-    let html_path = out_dir.join("template.html");
-    if let Err(e) = crate::emit::write_mjml(&template, &mjml_path, crate::emit::EmitMode::Export) {
+    let snapshot = std::env::temp_dir().join(format!(
+        "dd_emailforge-export-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Err(e) = std::fs::create_dir_all(&snapshot) {
+        eprintln!("could not create export snapshot: {e}");
+        return ExitCode::from(1);
+    }
+    let snapshot_mjml = snapshot.join("template.mjml");
+    if let Err(e) =
+        crate::emit::write_mjml(&template, &snapshot_mjml, crate::emit::EmitMode::Export)
+    {
+        let _ = std::fs::remove_dir_all(&snapshot);
         eprintln!("{e:#}");
         return ExitCode::from(1);
     }
-    match mjml::compile_one_shot_captured(&bin, &root, &mjml_path, &html_path) {
-        Ok(result) => {
+    let mjml_path = out_dir.join("template.mjml");
+    let html_path = out_dir.join("template.html");
+    match mjml::compile_and_install(&bin, &root, &snapshot, out_dir) {
+        Ok(html_bytes) => {
+            let _ = std::fs::remove_dir_all(&snapshot);
             println!("Wrote {}", mjml_path.display());
             println!("Wrote {}", html_path.display());
-            if let Some(w) = mjml::gmail_clip_warning(result.html_bytes) {
+            if let Some(w) = mjml::gmail_clip_warning(html_bytes) {
                 eprintln!("warning: {w}");
             }
             if crate::preview::html_contains_wrapper_markers(
@@ -228,6 +245,7 @@ fn cmd_export(path: &PathBuf, out: Option<&std::path::Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            let _ = std::fs::remove_dir_all(&snapshot);
             eprint!("{e}");
             ExitCode::from(1)
         }
@@ -283,7 +301,7 @@ fn cmd_preview(path: &PathBuf, port: u16) -> ExitCode {
         }
     };
     let origin = format!("http://127.0.0.1:{bound}");
-    let mjml_path = root.join("template.mjml");
+    let mjml_path = preview_dir.join("template.mjml");
     if let Err(e) = crate::emit::write_mjml(
         &template,
         &mjml_path,

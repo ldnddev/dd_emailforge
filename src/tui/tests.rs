@@ -1965,6 +1965,115 @@ fn f1_from_expanded_textarea_keeps_form() {
     assert!(matches!(app.modal, Some(Modal::FormEdit { .. })));
 }
 
+#[test]
+fn preview_edit_keeps_the_exported_pair_free_of_loopback_urls() {
+    use crate::emit::{EmitMode, write_mjml};
+    use crate::model::{BodyNode, EmailHeader};
+    use crate::preview::{PreviewMeta, PreviewSession};
+
+    let dir = unique_temp("preview-pair");
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    std::fs::write(dir.join("images/logo.png"), b"PNGLOGO").unwrap();
+    let mut template = crate::model::Template::minimal();
+    template.base_url = "https://cdn.example.com/".into();
+    template.body.nodes.push(BodyNode::EmailHeader(EmailHeader {
+        logo_src: "images/logo.png".into(),
+        logo_alt: "Logo".into(),
+        logo_href: None,
+        logo_width: "160px".into(),
+        background_color: None,
+        extra: Default::default(),
+    }));
+    let json = dir.join("template.json");
+    write_mjml(&template, &dir.join("template.mjml"), EmitMode::Export).unwrap();
+    let previous_mjml = std::fs::read_to_string(dir.join("template.mjml")).unwrap();
+    assert!(previous_mjml.contains("https://cdn.example.com/images/logo.png"));
+    std::fs::write(
+        dir.join("template.html"),
+        format!("<html>{previous_mjml}</html>"),
+    )
+    .unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(template.clone()),
+        Some(json),
+    );
+    let preview_dir = dir.join(".preview");
+    std::fs::create_dir_all(&preview_dir).unwrap();
+    let session = PreviewSession::start_tui(
+        dir.clone(),
+        preview_dir.join("template.html"),
+        PreviewMeta {
+            subject: template.subject.clone(),
+            preheader: template.preheader.clone(),
+        },
+        None,
+    )
+    .unwrap();
+    let port = session.port;
+    app.preview = Some(session);
+    {
+        let template = app.template.as_mut().unwrap();
+        template.subject = "Edited subject".into();
+        template.head.title = "Edited title".into();
+    }
+    app.write_mjml_sidecar();
+
+    let root_mjml = std::fs::read_to_string(dir.join("template.mjml")).unwrap();
+    let root_html = std::fs::read_to_string(dir.join("template.html")).unwrap();
+    assert_eq!(root_mjml, previous_mjml);
+    assert!(!root_mjml.contains("127.0.0.1"), "{root_mjml}");
+    assert!(!root_html.contains("127.0.0.1"), "{root_html}");
+    let preview_mjml = std::fs::read_to_string(preview_dir.join("template.mjml")).unwrap();
+    assert!(preview_mjml.contains("Edited title"), "{preview_mjml}");
+    assert!(
+        preview_mjml.contains("http://127.0.0.1:") && preview_mjml.contains("/images/logo.png"),
+        "{preview_mjml}"
+    );
+
+    let snapshot = unique_temp("preview-pair-snapshot");
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::write(snapshot.join("template.mjml"), "loopback").unwrap();
+    std::fs::write(snapshot.join("template.html"), "").unwrap();
+    let err = crate::mjml::install_export_pair(&snapshot, &dir).unwrap_err();
+    assert!(err.contains("empty"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("template.mjml")).unwrap(),
+        previous_mjml
+    );
+    assert!(
+        !std::fs::read_to_string(dir.join("template.html"))
+            .unwrap()
+            .contains("127.0.0.1")
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let logo = preview_http(port, "/images/logo.png");
+    assert!(logo.contains("200"), "{logo}");
+    assert!(logo.contains("PNGLOGO"), "{logo}");
+    let meta = preview_http(port, "/__meta");
+    assert!(meta.contains("Edited subject"), "{meta}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&snapshot);
+}
+
+fn preview_http(port: u16, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("preview connect");
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
 fn unique_temp(prefix: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

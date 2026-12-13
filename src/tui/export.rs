@@ -42,8 +42,8 @@ impl App {
         }
         let bin = match mjml::discover_mjml(&root) {
             Ok(p) => p,
-            Err(MjmlError::NotFound { searched }) => {
-                self.modal = Some(Modal::MjmlMissing { searched });
+            Err(MjmlError::NotFound { root, searched }) => {
+                self.modal = Some(Modal::MjmlMissing { root, searched });
                 return;
             }
             Err(e) => {
@@ -54,24 +54,37 @@ impl App {
                 return;
             }
         };
-        let mjml_path = root.join("template.mjml");
-        let html_path = root.join("template.html");
-        if let Err(e) = write_mjml(&template, &mjml_path, EmitMode::Export) {
-            self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {e}"));
+        let snapshot = std::env::temp_dir().join(format!(
+            "dd_emailforge-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        if let Err(err) = std::fs::create_dir_all(&snapshot) {
+            self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {err}"));
             return;
         }
+        let snapshot_mjml = snapshot.join("template.mjml");
+        if let Err(err) = write_mjml(&template, &snapshot_mjml, EmitMode::Export) {
+            let _ = std::fs::remove_dir_all(&snapshot);
+            self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {err}"));
+            return;
+        }
+        let html_path = root.join("template.html");
         let (tx, rx) = mpsc::channel();
         self.export_rx = Some(rx);
         self.push_toast(ToastLevel::Info, "Exporting...");
         std::thread::spawn(move || {
-            let result = match mjml::compile_one_shot_captured(&bin, &root, &mjml_path, &html_path)
-            {
-                Ok(result) => ExportJobResult::Ok {
+            let result = match mjml::compile_and_install(&bin, &root, &snapshot, &root) {
+                Ok(html_bytes) => ExportJobResult::Ok {
                     html_path,
-                    html_bytes: result.html_bytes,
+                    html_bytes,
                 },
-                Err(e) => ExportJobResult::Err(e),
+                Err(err) => ExportJobResult::Err(err),
             };
+            let _ = std::fs::remove_dir_all(&snapshot);
             let _ = tx.send(result);
         });
     }
@@ -112,14 +125,14 @@ impl App {
                     self.push_toast(ToastLevel::Warning, w);
                 }
             }
-            ExportJobResult::Err(MjmlError::NotFound { searched }) => {
+            ExportJobResult::Err(MjmlError::NotFound { root, searched }) => {
                 let name = self.template_label();
                 self.present_or_queue(
                     PendingNotice::Toast {
                         level: ToastLevel::Error,
                         message: format!("{name}: MJML compiler was not found"),
                     },
-                    Modal::MjmlMissing { searched },
+                    Modal::MjmlMissing { root, searched },
                 );
             }
             ExportJobResult::Err(MjmlError::Compile { stderr }) => {
@@ -186,15 +199,19 @@ impl App {
             self.push_toast(ToastLevel::Warning, w.to_string());
         }
 
-        if let Some(session) = self.preview.as_ref() {
+        let refresh = self.preview.as_ref().map(|session| {
             if let Ok(mut meta) = session.meta.lock() {
                 meta.subject = template.subject.clone();
                 meta.preheader = template.preheader.clone();
             }
-            let origin = format!("http://127.0.0.1:{}", session.port);
-            let mjml_path = root.join("template.mjml");
-            let _ = write_mjml(&template, &mjml_path, EmitMode::Preview { origin });
-            let url = session.url();
+            (session.port, session.url())
+        });
+        if let Some((port, url)) = refresh {
+            let origin = format!("http://127.0.0.1:{port}");
+            let mjml_path = root.join(".preview").join("template.mjml");
+            if let Err(err) = write_mjml(&template, &mjml_path, EmitMode::Preview { origin }) {
+                self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {err}"));
+            }
             match super::util::open_in_browser(&url) {
                 Ok(()) => self.push_toast(ToastLevel::Success, format!("Preview {url}")),
                 Err(e) => self.push_toast(ToastLevel::Warning, format!("Open browser failed: {e}")),
@@ -204,8 +221,8 @@ impl App {
 
         let bin = match mjml::discover_mjml(&root) {
             Ok(p) => p,
-            Err(MjmlError::NotFound { searched }) => {
-                self.modal = Some(Modal::MjmlMissing { searched });
+            Err(MjmlError::NotFound { root, searched }) => {
+                self.modal = Some(Modal::MjmlMissing { root, searched });
                 return;
             }
             Err(e) => {
@@ -238,7 +255,7 @@ impl App {
             }
         };
         let origin = format!("http://127.0.0.1:{}", session.port);
-        let mjml_path = root.join("template.mjml");
+        let mjml_path = preview_dir.join("template.mjml");
         if let Err(e) = write_mjml(&template, &mjml_path, EmitMode::Preview { origin }) {
             self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {e}"));
             return;
@@ -296,23 +313,36 @@ impl App {
         true
     }
 
-    pub(in crate::tui) fn write_mjml_sidecar(&self) {
-        let Some(template) = self.template.as_ref() else {
+    pub(in crate::tui) fn write_mjml_sidecar(&mut self) {
+        let Some(template) = self.template.clone() else {
             return;
         };
-        let Some(path) = self.path.as_ref() else {
+        let Some(path) = self.path.clone() else {
             return;
         };
-        let root = storage::template_root(path);
-        let mjml_path = root.join("template.mjml");
-        let mode = if let Some(session) = self.preview.as_ref() {
-            EmitMode::Preview {
-                origin: format!("http://127.0.0.1:{}", session.port),
+        let root = storage::template_root(&path);
+        let preview_port = self.preview.as_ref().map(|session| session.port);
+        let (mjml_path, mode) = if let Some(port) = preview_port {
+            let preview_dir = root.join(".preview");
+            if let Err(err) = std::fs::create_dir_all(&preview_dir) {
+                self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {err}"));
+                return;
             }
+            (
+                preview_dir.join("template.mjml"),
+                EmitMode::Preview {
+                    origin: format!("http://127.0.0.1:{port}"),
+                },
+            )
         } else {
-            EmitMode::Export
+            (root.join("template.mjml"), EmitMode::Export)
         };
-        let _ = write_mjml(template, &mjml_path, mode);
+        if let Err(err) = write_mjml(&template, &mjml_path, mode) {
+            self.push_toast(
+                ToastLevel::Error,
+                format!("Failed to write {}: {err}", mjml_path.display()),
+            );
+        }
         if let Some(session) = self.preview.as_ref() {
             if let Ok(mut meta) = session.meta.lock() {
                 meta.subject = template.subject.clone();

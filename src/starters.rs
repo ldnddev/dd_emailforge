@@ -216,13 +216,12 @@ fn fail_after(created_files: &[PathBuf], fail_after_files: Option<usize>) -> any
 /// Printed after a successful `init`. Local `npm install` is optional when
 /// `mjml` is already on PATH (global or otherwise).
 pub fn init_next_steps(dir: &Path) -> String {
-    format!(
-        "If mjml is already installed globally (on your PATH), you can skip npm install.\n\
-         Otherwise: cd {} && npm install\n\
-         Then: dd_emailforge {}",
-        dir.display(),
-        dir.display()
-    )
+    let mut message = format!("cd {}\n", dir.display());
+    if !crate::mjml::mjml_on_path() {
+        message.push_str("npm install\n");
+    }
+    message.push_str("dd_emailforge .\n");
+    message
 }
 
 pub fn folder_slug(dir: &Path) -> String {
@@ -522,10 +521,13 @@ mod tests {
     #[test]
     fn init_next_steps_mentions_global_mjml() {
         let msg = init_next_steps(Path::new("welcome-email"));
-        assert!(msg.contains("already installed globally"));
-        assert!(msg.contains("skip npm install"));
-        assert!(msg.contains("cd welcome-email && npm install"));
-        assert!(msg.contains("dd_emailforge welcome-email"));
+        assert!(msg.contains("cd welcome-email\n"), "{msg}");
+        assert!(msg.contains("dd_emailforge .\n"), "{msg}");
+        if crate::mjml::mjml_on_path() {
+            assert!(!msg.contains("npm install"), "{msg}");
+        } else {
+            assert!(msg.contains("npm install\n"), "{msg}");
+        }
     }
 
     #[test]

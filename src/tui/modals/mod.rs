@@ -34,6 +34,7 @@ pub(in crate::tui) enum Modal {
         scroll_offset: usize,
     },
     MjmlMissing {
+        root: std::path::PathBuf,
         searched: Vec<String>,
     },
     MjmlCompileError {
