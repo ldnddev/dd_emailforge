@@ -492,7 +492,7 @@ There is **no template list** in chrome. One template is open.
 **Details inspector:**
 
 - Title `Details — {selected label}` (e.g. `Details — mj-button`, `Details — brand`).
-- Full-email ascii blueprint of every layout node (stacked sections, column boxes, nested components), scaled to pane width. Each region is filled with that node's resolved email colors (`background_color` / column `inner_background_color` / button `background_color`, inheriting brand → body → ancestors). Glyphs use the node's `color` or `brand.text_color`, contrast-boosted if the pair is under 3:1. Selection uses `text_active_focus` on those glyphs so the fill stays visible — do **not** paint `selected_background` over the map. `[BRAND]` inspector still prints hex as `text_primary` (no invented swatch tokens).
+- Full-email ascii blueprint of every layout node (stacked sections, column boxes, nested components), scaled to pane width. Each region is filled with that node's resolved email colors (`background_color` / column `inner_background_color` / button `background_color`, inheriting brand → body → ancestors). Glyphs use the node's `color` or `brand.text_color`, contrast-boosted if the pair is under 3:1. Selection keeps that readable text and adds an underline. Do **not** paint `selected_background` over the map, and do not change the colors emitted into the email. `[BRAND]` inspector still prints hex as `text_primary` (no invented swatch tokens).
 - Click a blueprint region to select that element in the Structure tree (innermost hit wins). Store rects like siteforge `page_details_text`.
 - For `[HEAD]`: subject, preheader, lang, title, breakpoint, base_url, fonts (`name` + href host), `json_ld` (first `@type` or `(empty)`), `css` (`N lines` or `(empty)`), `css_inline` as labeled values (Enter still opens the form).
 - For `[BRAND]`: swatches are **not** drawn with invented tokens — print hex as `text_primary` text, e.g. `button_background  #FFAF46`.
@@ -502,10 +502,10 @@ There is **no template list** in chrome. One template is open.
 
 | Key | Action |
 |---|---|
-| `F1` | Help (scrollable modal; same chrome as siteforge) |
-| `F2` | Theme info (source, version, load status, sampled tokens + hex) |
-| `F3` | Validate → modal on errors, success toast otherwise; warnings as warning toasts |
-| `Shift+E` | Export in place: validate gate → emit → mjml → write `template.mjml` + `template.html` next to the JSON (template dir). **No path prompt.** CLI `export --out` is the way to pick another directory. |
+| `F1` | Open Settings. Tab or `]` opens Help. F1 again closes |
+| `F2` | Same toggle as F1 |
+| `F3` | One check report of errors and warnings. Empty report toasts ready to preview and ready to export. Warnings do not toast |
+| `Shift+E` | Export in place: validate gate → emit → mjml → write `template.mjml` + `template.html` next to the JSON (template dir). The success toast names the folder, HTML size, and leftover starter values. Merge tags do not fail the export. **No path prompt.** CLI `export --out` is the way to pick another directory. |
 | `p` | Preview (validate → emit → `mjml -w` + wrapper server → `open_in_browser`) |
 | `s` | Save JSON + `.backup` |
 | `/` | Insert component fuzzy picker (list filtered to kinds legal for the current selection) |
@@ -624,6 +624,8 @@ enum ToastLevel { Success, Info, Warning, Error }
 Copy siteforge toast **layout**, not the three-level enum: bottom-right, auto-dismiss ~5s, cap 4, `Clear` + bordered block, glyph + `theme.success|info|warning|error`. Siteforge’s `ToastLevel` is `Success | Info | Warning` with no `Error` arm (`dd_siteforge/src/tui/modals/mod.rs`); a verbatim copy will not compile against this four-level type. `error` toasts are for non-blocking failures (e.g. autosave I/O). Missing `mjml` and strict compile failure are **modals**, not toasts. Compile success is a success toast, **never** a footer badge.
 
 ### F1 Help / F2 Theme
+
+Shipped behavior: F1 and F2 open one Settings sheet. Themes is the first page. Tab or `]` opens Help. F1 or F2 again closes it.
 
 Copy `dd_siteforge/src/tui/help.rs` structure: `build_help_text` / `build_theme_text`, wrap, scroll, `modal_header` bold section titles, scrollbar. F2 must show:
 
@@ -938,7 +940,7 @@ These are first-class JSON nodes. Specs in `components/email-*.md` are the field
 - **Export mode only** (flag on the report builder): every image `src` must be `https://…` **or** (relative AND `base_url` starts with `https://`). `http://` (including `http://127.0.0.1`) production URLs are errors. `data:` / `cid:` are already errors in every mode.
 - **`email-footer.address_lines` empty** (every line trimmed empty, or the vec empty) on **any** `email-footer`. Hard error. Physical address is required whenever a footer node exists. **Do not store a category field.**
 
-**Warnings (toast / stderr, do not fail):**
+**Warnings (listed in the F3 report and on stderr, do not fail):**
 
 - Compiled HTML size ≥ 100_000 bytes (Gmail clips near 102 KB). Measured after mjml compile; validate-without-compile skips this; export/preview add it.
 - `base_url` empty while relative images exist (duplicate of export error; on F3 it is a warning so authors can still edit).
@@ -948,7 +950,7 @@ These are first-class JSON nodes. Specs in `components/email-*.md` are the field
 - Non-empty `head.json_ld` whose parsed object/array has no `@type` key at the root (or, for an array, none of the elements have `@type`). Warning only — schema.org shape is not a blocker.
 - **Empty unsubscribe on a marketing-shaped footer:** `email-footer.unsubscribe_href` is empty **and** `address_lines` is non-empty **and** `unsubscribe_label` is non-empty. Message: `"marketing mail usually needs an unsubscribe link"`. This is a structural heuristic (no category field): marketing starters ship a label + href; the transactional starter ships **both** `unsubscribe_label` and `unsubscribe_href` as `""`, so F3 is a clean success. A welcome author who deletes the href but leaves the label gets the warning. An author who clears both label and href is treated as transactional and is not warned.
 
-F3 in TUI: errors → `Modal::ValidationErrors`; no errors and no warnings → success toast `"Validation passed"`; no errors with warnings → success toast plus one warning toast per warning (cap via toast stack). `init --from transactional` then F3 must be a clean success in tests.
+F3 in TUI opens one scrollable report of errors and warnings (`Modal::ValidationErrors`). The status line says whether the template is ready to preview and ready to export. Warnings stay in that list; they do not toast and they do not block preview or export. An empty report closes the modal and toasts the ready line. `init --from transactional` then F3 must be a clean success in tests.
 
 ### Component markdown specs
 
@@ -1229,8 +1231,8 @@ sequenceDiagram
   HTTP-->>Browser: wrapper (livereload JS)
   Browser->>HTTP: GET /compiled.html
   HTTP-->>Browser: .preview/template.html (untouched)
-  Browser->>HTTP: GET /__mtime
-  HTTP-->>Browser: unix mtime
+  Browser->>HTTP: GET /__rev
+  HTTP-->>Browser: JSON rev, failed, compiling
   Note over Browser: wrapper reloads iframes only
 ```
 
@@ -1269,7 +1271,7 @@ Routes:
 | `/` | Wrapper HTML generated from current `PreviewMeta`. **HTML-entity-escape** `subject` and `preheader` when interpolating into the page (`&` `<` `>` `"`). Cache-Control: no-store. `Content-Type: text/html; charset=utf-8`. |
 | `/compiled.html` | Bytes of `.preview/template.html`. If missing, 200 with a one-line "compiling…" HTML **page of our own**, not injected into the mjml output. |
 | `/images/*` | `{template_root}/images/*` with `mime_for` copied from siteforge. |
-| `/__mtime` | `text/plain` unix seconds of `.preview/template.html` (or `0`). |
+| `/__rev` | `application/json` `{rev, failed, compiling}`. `rev` is a fingerprint of non-empty compiled HTML, or null while that file is missing or empty. |
 | `/__meta` | `application/json` body from `serde_json::to_string(&meta)` (JSON-escaped, **not** XML-escaped). Do not entity-escape the JSON; that would break `JSON.parse`. |
 | anything else | 404 text/plain |
 
@@ -1280,13 +1282,14 @@ Parent-dir test identical to siteforge `serves_index_and_blocks_parent_dir`.
 Responsibilities:
 
 - Show **Subject** and **Preheader** above the canvases. First paint: HTML-entity-escape when interpolating into `GET /`. After load: `fetch('/__meta')` → `JSON.parse` → assign with `textContent` (never `innerHTML`).
-- Two iframes: 600px and 320px wide, `src="/compiled.html"`, white background, no border, ~80vh tall, scrolling.
+- Two iframes: 600px (`title="Desktop preview"`) and 320px (`title="Mobile preview"`), `src` starting at `about:blank` until a revision is ready, white background, no border, ~80vh tall. Side by side when the viewport is at least 976px wide.
+- Below that (`max-width: 975px`), real `button type="button"` controls labeled Desktop and Mobile, with `aria-pressed`, a 44px minimum hit area, and a visible `:focus-visible` outline. The other figure is hidden so each view is reachable without scrolling it away. The controls stay `display: none` when both frames fit.
 - Labels under each: `600px` / `320px`.
-- Livereload: `setInterval` 700ms, `fetch('/__mtime')`; on change, set both iframes' `src = '/compiled.html?t=' + mtime` (cache bust). Also refresh subject/preheader from `/__meta` via `textContent` after parse.
+- Livereload: `setInterval` 700ms, `fetch('/__rev')`; reload both iframes when `rev` is present, differs from the last revision, and `failed` is false (`src = '/compiled.html?t=' + rev`). Status text is `Compiling`, `Up to date`, `Last build failed`, or `Disconnected`. Also refresh subject/preheader from `/__meta` via `textContent` after parse.
 - No service worker, no websocket. Polling only.
 - Dark page chrome around the iframes can use a hard-coded CSS palette **inside this HTML file** — it is not the TUI and must not invent TUI tokens. Use simple `#111` / `#eee`. This CSS never ships in `template.html`.
 
-**Invariant:** `export` HTML is exactly `mjml` stdout/file. Zero wrapper CSS/JS. Tests: exported HTML must not contain `/__mtime`, `compiled.html?t=`, or `iframe`.
+**Invariant:** `export` HTML is exactly `mjml` stdout/file. Zero wrapper CSS/JS. Tests: exported HTML must not contain `/__rev`, `compiled.html?t=`, or `iframe`.
 
 ### Browser launch
 

@@ -4,6 +4,7 @@
 pub mod border;
 pub mod cli;
 pub mod emit;
+pub mod leftovers;
 pub mod mjml;
 pub mod model;
 pub mod padding;

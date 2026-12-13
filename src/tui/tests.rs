@@ -651,15 +651,53 @@ fn drain_export_applies_success() {
     tx.send(super::export::ExportJobResult::Ok {
         html_path: std::path::PathBuf::from("template.html"),
         html_bytes: 12,
+        leftovers: String::new(),
     })
     .unwrap();
     assert!(app.drain_export());
     assert!(app.export_rx.is_none());
-    assert!(
-        app.toasts
-            .iter()
-            .any(|t| t.message.contains("Exported template.html"))
+    let message = app
+        .toasts
+        .iter()
+        .map(|t| t.message.as_str())
+        .find(|message| message.contains("Exported"))
+        .unwrap_or("");
+    assert!(message.contains("template.html"), "{message}");
+    assert!(message.contains("12 bytes"), "{message}");
+}
+
+#[test]
+fn export_summary_names_starter_values_and_stays_open() {
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(crate::model::Template::starter(
+            crate::starters::StarterKind::Newsletter,
+            "Digest",
+        )),
+        None,
     );
+    let note = crate::leftovers::format_starter_leftovers(app.template.as_ref().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.export_rx = Some(rx);
+    tx.send(super::export::ExportJobResult::Ok {
+        html_path: std::path::PathBuf::from("/tmp/out/template.html"),
+        html_bytes: 20,
+        leftovers: note,
+    })
+    .unwrap();
+    assert!(app.drain_export());
+    assert!(app.modal.is_none());
+    let message = app
+        .toasts
+        .iter()
+        .map(|t| t.message.as_str())
+        .find(|message| message.contains("Still using starter values"))
+        .unwrap_or("");
+    assert!(message.contains("20 bytes"), "{message}");
+    assert!(message.contains("Story one"), "{message}");
+    assert!(message.contains("Story two"), "{message}");
 }
 
 #[test]

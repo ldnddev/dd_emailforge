@@ -529,16 +529,41 @@ pub fn wrapper_html(meta: &PreviewMeta) -> String {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dd_emailforge preview</title>
 <style>
   body {{ margin:0; background:#111; color:#eee; font:14px/1.4 system-ui,sans-serif; }}
   header {{ padding:12px 16px; border-bottom:1px solid #333; }}
   #status {{ margin-top:8px; color:#ccc; }}
-  .k {{ color:#888; font-size:11px; text-transform:uppercase; }}
+  .k {{ color:#ccc; font-size:11px; text-transform:uppercase; }}
+  .view-controls {{ display:none; gap:8px; padding:16px 16px 0; }}
+  .view-controls button {{
+    min-height: 44px;
+    min-width:44px;
+    padding:8px 16px;
+    font:inherit;
+    color:#eee;
+    background:#222;
+    border:1px solid #555;
+    cursor:pointer;
+  }}
+  .view-controls button:focus-visible {{
+    outline:2px solid #fff;
+    outline-offset:2px;
+  }}
+  .view-controls button[aria-pressed="true"] {{
+    background:#333;
+    border-color:#eee;
+  }}
   .canvases {{ display:flex; gap:24px; padding:16px; align-items:flex-start; overflow:auto; }}
   figure {{ margin:0; }}
   iframe {{ background:#fff; border:0; height:80vh; display:block; }}
-  figcaption {{ text-align:center; margin-top:8px; color:#888; }}
+  figcaption {{ text-align:center; margin-top:8px; color:#ccc; }}
+  @media (max-width: 975px) {{
+    .view-controls {{ display:flex; }}
+    .canvases.is-desktop figure.mobile {{ display:none; }}
+    .canvases.is-mobile figure.desktop {{ display:none; }}
+  }}
 </style>
 </head>
 <body>
@@ -547,20 +572,34 @@ pub fn wrapper_html(meta: &PreviewMeta) -> String {
   <div id="subject">{subject}</div>
   <div class="k" style="margin-top:8px">Preheader</div>
   <div id="preheader">{preheader}</div>
-  <div id="status">Compiling</div>
+  <div id="status" role="status" aria-live="polite">Compiling</div>
 </header>
-<div class="canvases">
-  <figure>
+<div class="view-controls">
+  <button type="button" id="view-desktop" aria-pressed="true">Desktop</button>
+  <button type="button" id="view-mobile" aria-pressed="false">Mobile</button>
+</div>
+<div class="canvases is-desktop">
+  <figure class="desktop">
     <iframe id="desk" src="about:blank" width="600" title="Desktop preview" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
     <figcaption>600px</figcaption>
   </figure>
-  <figure>
+  <figure class="mobile">
     <iframe id="mob" src="about:blank" width="320" title="Mobile preview" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
     <figcaption>320px</figcaption>
   </figure>
 </div>
 <script>
 let lastRev = null;
+function setView(which) {{
+  const showDesktop = which === 'desktop';
+  const canvases = document.querySelector('.canvases');
+  canvases.classList.toggle('is-desktop', showDesktop);
+  canvases.classList.toggle('is-mobile', !showDesktop);
+  document.getElementById('view-desktop').setAttribute('aria-pressed', showDesktop ? 'true' : 'false');
+  document.getElementById('view-mobile').setAttribute('aria-pressed', showDesktop ? 'false' : 'true');
+}}
+document.getElementById('view-desktop').addEventListener('click', function () {{ setView('desktop'); }});
+document.getElementById('view-mobile').addEventListener('click', function () {{ setView('mobile'); }});
 function applyMeta(data) {{
   document.getElementById('subject').textContent = data.subject || '';
   document.getElementById('preheader').textContent = data.preheader || '';
@@ -841,6 +880,29 @@ mod tests {
         let t = crate::model::Template::minimal();
         let mjml = crate::emit::emit_mjml(&t, crate::emit::EmitMode::Export).unwrap();
         assert!(!html_contains_wrapper_markers(&mjml));
+    }
+
+    #[test]
+    fn wrapper_keeps_both_widths_and_offers_named_view_controls() {
+        let html = wrapper_html(&PreviewMeta {
+            subject: "s".into(),
+            preheader: "p".into(),
+        });
+        assert!(html.contains("title=\"Desktop preview\""));
+        assert!(html.contains("title=\"Mobile preview\""));
+        assert!(html.contains(">Desktop<"));
+        assert!(html.contains(">Mobile<"));
+        assert!(html.contains("type=\"button\""));
+        assert!(html.contains("aria-pressed"));
+        assert!(html.contains("min-height: 44px"));
+        assert!(html.contains("max-width: 975px"));
+        assert!(html.contains("width=\"600\""));
+        assert!(html.contains("width=\"320\""));
+        assert!(html.contains("is-desktop"));
+        assert!(html.contains(":focus-visible"));
+        assert!(!html.contains("outline:none"));
+        assert!(!html.contains("outline: none"));
+        assert!(html.contains(">Compiling<"));
     }
 
     #[test]

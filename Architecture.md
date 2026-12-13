@@ -16,14 +16,15 @@ src/
   validate.rs             structural + images + marketing footer + version + padding
   emit.rs                 Template → MJML (Preview vs Export rewrite of image src)
   mjml.rs                 discover official CLI, one-shot compile, mjml -w
-  preview.rs              loopback wrapper (600/320 iframes), /__mtime, /__meta
+  leftovers.rs            starter-copy notes after a successful export
+  preview.rs              loopback wrapper (600 beside 320, or Desktop/Mobile under 976px), /__rev, /__meta
   starters.rs             four init templates + package.json / .gitignore / images/.gitkeep
   paths.rs                XDG/config dir, library dir, theme candidates
   tui/mod.rs              App, run loop, autosave
   tui/draw.rs             3-line header / master-detail / 1-line footer
   tui/events.rs           keyboard + mouse dispatch
   tui/theme.rs            AppTheme::load via paths::theme_candidates()
-  tui/help.rs             F1 / F2 text
+  tui/help.rs             Settings Help page (F1, then Tab)
   tui/toasts.rs           four-level ToastLevel
   tui/tree.rs             Structure tree build / nav / expand
   tui/details.rs          inspector + 600px ascii map (email fills) + click-to-select
@@ -69,7 +70,7 @@ template.json  --emit-->  template.mjml  --mjml-->  template.html
 
 - **Preview emit** rewrites relative image src to `http://127.0.0.1:{port}/images/…`. A bare name (`logo.png`) is `images/logo.png`.
 - **Export emit** joins that same `images/…` path with `base_url` (must be `https://`). Social icon `src` and accordion icon URLs use the same rewrite. Dummyimage `https://` URLs in starters are already valid.
-- Exported HTML is exactly `mjml` stdout. Wrapper chrome (`/__mtime`, dual iframes) never ships.
+- Exported HTML is exactly `mjml` stdout. Wrapper chrome (`/__rev`, dual iframes) never ships. A successful export also prints the output folder, the HTML size, and leftover starter values (`example.com`, `dummyimage.com`, `Example Co`) with the block that still uses them. Merge tags are not leftovers and do not fail the export.
 
 ## TUI loop
 
@@ -84,7 +85,7 @@ loop:
     (skip KeyEventKind::Release, mouse Moved/Drag/Up, focus; Resize redraws)
 ```
 
-`Shift+E` compiles MJML off the UI thread. `p` starts `mjml -w` and opens the browser without sleeping on the first compile; the wrapper shows `compiling...` until `/__mtime` advances. FormEdit `Ctrl+S` and undo/redo rewrite `template.mjml` immediately. Bare launch reopens `$XDG_CONFIG_HOME/ldnddev/dd_emailforge/last_path`.
+`Shift+E` compiles MJML off the UI thread. On success the toast names the folder, the HTML size, and any leftover starter values. `p` starts `mjml -w` and opens the browser without sleeping on the first compile; the wrapper shows `Compiling` until `/__rev` reports a new revision that did not fail. When the viewport fits 600px and 320px side by side (at least 976px), both frames stay visible. Narrower than that, Desktop and Mobile buttons show one frame at a time. FormEdit `Ctrl+S` and undo/redo rewrite `template.mjml` immediately. Bare launch reopens `$XDG_CONFIG_HOME/ldnddev/dd_emailforge/last_path`.
 
 Body is master/detail (Structure tree + Details inspector), not siteforge's Regions/Pages/Layout. Below 48 columns, Structure only.
 
@@ -92,13 +93,13 @@ Body is master/detail (Structure tree + Details inspector), not siteforge's Regi
 
 | Key | Action |
 |---|---|
-| `F1` | Help |
-| `F2` | Theme source + sampled tokens |
-| `F3` | Validate (modal on errors; Enter jumps to the node/field) |
+| `F1` | Open Settings. Tab or `]` opens Help. F1 again closes |
+| `F2` | Same toggle as F1 |
+| `F3` | Check (one list of errors and warnings; Enter jumps to the node/field) |
 | `n` | New template (starter + folder; confirms if dirty) |
 | `o` | Open `template.json` or a folder (confirms if dirty) |
 | `p` | Preview (mjml -w + loopback wrapper) |
-| `Shift+E` | Export `template.mjml` + `template.html` next to the JSON |
+| `Shift+E` | Export `template.mjml` + `template.html`, then report the folder, HTML size, and leftover starter values |
 | `s` | Save JSON + `.backup` |
 | `/` | Insert picker (legal kinds only) |
 | `Enter` | FormEdit |
@@ -114,6 +115,6 @@ Body is master/detail (Structure tree + Details inspector), not siteforge's Regi
 
 `validate_template` — structural. `validate_template_with_root` — also missing local images. `validate_template_for_export` — plus production URL rules.
 
-F3 / export / preview all gate on errors. Warnings (Gmail clip, unused font, marketing unsub heuristic) toast / print but do not block.
+F3 / export / preview all gate on errors. F3 shows warnings in the same list. Warnings do not toast and do not block. The Gmail-clip warning still prints after a large compile.
 
 Transactional starter ships empty `unsubscribe_label` **and** empty `unsubscribe_href` so F3 is clean. Marketing starters ship label + `*|UNSUB|*`.

@@ -234,6 +234,14 @@ fn cmd_export(path: &PathBuf, out: Option<&std::path::Path>) -> ExitCode {
             let _ = std::fs::remove_dir_all(&snapshot);
             println!("Wrote {}", mjml_path.display());
             println!("Wrote {}", html_path.display());
+            println!(
+                "{}",
+                crate::leftovers::export_summary(
+                    &html_path,
+                    html_bytes,
+                    &crate::leftovers::format_starter_leftovers(&template)
+                )
+            );
             if let Some(w) = mjml::gmail_clip_warning(html_bytes) {
                 eprintln!("warning: {w}");
             }

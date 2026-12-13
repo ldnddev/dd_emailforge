@@ -10,7 +10,11 @@ use crate::storage;
 use crate::validate::validate_template_for_export;
 
 pub(in crate::tui) enum ExportJobResult {
-    Ok { html_path: PathBuf, html_bytes: u64 },
+    Ok {
+        html_path: PathBuf,
+        html_bytes: u64,
+        leftovers: String,
+    },
     Err(MjmlError),
 }
 
@@ -73,6 +77,7 @@ impl App {
             return;
         }
         let html_path = root.join("template.html");
+        let leftovers = crate::leftovers::format_starter_leftovers(&template);
         let (tx, rx) = mpsc::channel();
         self.export_rx = Some(rx);
         self.push_toast(ToastLevel::Info, "Exporting...");
@@ -81,6 +86,7 @@ impl App {
                 Ok(html_bytes) => ExportJobResult::Ok {
                     html_path,
                     html_bytes,
+                    leftovers,
                 },
                 Err(err) => ExportJobResult::Err(err),
             };
@@ -116,10 +122,11 @@ impl App {
             ExportJobResult::Ok {
                 html_path,
                 html_bytes,
+                leftovers,
             } => {
                 self.push_toast(
                     ToastLevel::Success,
-                    format!("Exported {}", html_path.display()),
+                    crate::leftovers::export_summary(&html_path, html_bytes, &leftovers),
                 );
                 if let Some(w) = gmail_clip_warning(html_bytes) {
                     self.push_toast(ToastLevel::Warning, w);

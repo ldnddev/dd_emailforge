@@ -47,10 +47,10 @@ Optional CLI tools, same binary:
 | `init <dir>` | Create `template.json`, `images/`, `package.json`, `.gitignore` |
 | `validate <path>` | Structural and image checks. Errors exit 1 |
 | `show <path>` | Pretty-print the loaded template (unknown JSON keys are dropped) |
-| `export <path>` | Validate, write `template.mjml` + `template.html` |
+| `export <path>` | Validate, write `template.mjml` + `template.html`, then print the folder, HTML size, and leftover starter values |
 | `preview <path>` | `mjml -w` plus a loopback wrapper on port **8766** |
 
-Quit is **Ctrl+Q** only. Full keys, preview, and export: the [tutorial](https://ldnddev.github.io/dd_emailforge/) and `F1` in the TUI.
+Quit is **Ctrl+Q** only. Full keys, preview, and export: the [tutorial](https://ldnddev.github.io/dd_emailforge/) and `F1`, then Tab, for Help in the TUI.
 
 Images live in `images/`. A bare name such as `logo.png` means `images/logo.png`. Export joins that path to an `https://` `base_url`. Preview rewrites it to `http://127.0.0.1:{port}/images/…`. The preview server binds loopback only and will not follow a symlink outside the template.
 

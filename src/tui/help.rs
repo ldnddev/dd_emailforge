@@ -108,7 +108,7 @@ pub(crate) fn build_help_text(theme: &AppTheme, width: usize) -> Text<'static> {
         &mut lines,
         "Global",
         &[
-            ("F1", "Open/close Settings (Themes, then this Help)"),
+            ("F1", "Open Settings. Tab opens Help. F1 again closes."),
             ("Ctrl+Q", "Quit (confirms if unsaved; bare q does not quit)"),
             ("F2", "Same toggle as F1"),
             ("F3", "Validate; Enter on an error jumps to the node/field"),
@@ -117,7 +117,7 @@ pub(crate) fn build_help_text(theme: &AppTheme, width: usize) -> Text<'static> {
             ("p", "Preview in browser (mjml -w + loopback wrapper)"),
             (
                 "Shift+E",
-                "Export template.mjml + template.html next to the JSON",
+                "Export template.mjml + template.html, then report the folder, size, and leftover starter values",
             ),
             ("s", "Save template.json (+ .backup on manual save)"),
         ],
