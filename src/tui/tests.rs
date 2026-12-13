@@ -784,7 +784,7 @@ fn save_without_path_opens_prompt() {
     let mut app = app_with_template();
     send_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
     match &app.modal {
-        Some(Modal::SavePrompt { path }) => assert_eq!(path, "template.json"),
+        Some(Modal::SavePrompt { path, .. }) => assert_eq!(path, "template.json"),
         other => panic!("expected SavePrompt, got {other:?}"),
     }
 }
@@ -1913,8 +1913,10 @@ fn new_dialog_keeps_create_on_its_own_row() {
     let summary = crate::starters::StarterKind::Welcome.summary();
     for (width, height) in [(80u16, 24u16), (48, 24)] {
         let mut app = chrome_app();
+        let path = "projects/spring-sale-with-a-very-long-folder-name/welcome-campaign";
         app.modal = Some(Modal::NewPrompt {
-            path: "projects/spring-sale-with-a-very-long-folder-name/welcome-campaign".into(),
+            path: path.into(),
+            cursor: path.len(),
             starter: crate::starters::StarterKind::Welcome,
         });
         let backend = TestBackend::new(width, height);
@@ -2355,7 +2357,7 @@ fn n_opens_new_prompt() {
     let mut app = chrome_app();
     send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
     match &app.modal {
-        Some(Modal::NewPrompt { path, starter }) => {
+        Some(Modal::NewPrompt { path, starter, .. }) => {
             assert_eq!(path, "./welcome");
             assert_eq!(*starter, crate::starters::StarterKind::Welcome);
         }
@@ -2369,7 +2371,7 @@ fn new_prompt_tab_cycles_starter() {
     send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
     send_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     match &app.modal {
-        Some(Modal::NewPrompt { path, starter }) => {
+        Some(Modal::NewPrompt { path, starter, .. }) => {
             assert_eq!(*starter, crate::starters::StarterKind::Newsletter);
             assert_eq!(path, "./newsletter");
         }
@@ -3231,4 +3233,126 @@ fn quit_restores_an_image_picker_over_a_draft() {
         other => panic!("expected the draft form, got {other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn form_cursor(app: &App) -> usize {
+    match &app.modal {
+        Some(Modal::FormEdit { cursor_pos, .. }) => *cursor_pos,
+        other => panic!("expected FormEdit, got {other:?}"),
+    }
+}
+
+fn field_row_text(app: &mut App, width: u16, height: u16, field_idx: usize) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| app.draw(frame)).expect("draw");
+    let hit = app
+        .form_line_hits
+        .borrow()
+        .iter()
+        .find(|hit| hit.field_idx == field_idx)
+        .copied()
+        .unwrap_or_else(|| panic!("no line hit for field {field_idx}"));
+    let buf = terminal.backend().buffer();
+    let mut row = String::new();
+    for x in hit.rect.x..hit.rect.x.saturating_add(hit.rect.width) {
+        row.push_str(buf[(x, hit.rect.y)].symbol());
+    }
+    row
+}
+
+#[test]
+fn long_url_keeps_its_caret_in_the_field() {
+    let prefix = "https://example.com/";
+    let tail = "?utm=END99";
+    let url = format!(
+        "{prefix}{}{tail}",
+        "a".repeat(200 - prefix.len() - tail.len())
+    );
+    assert!(url.len() >= 200, "{}", url.len());
+    let mut app = app_with_template();
+    app.template.as_mut().unwrap().name = url;
+    app.selected_row = 0;
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    for width in [80u16, 100] {
+        let row = field_row_text(&mut app, width, 24, 0);
+        assert!(row.contains("END99"), "{width}: {row}");
+        assert!(
+            !row.contains("https://example.com"),
+            "{width} still shows the start of the url: {row}"
+        );
+    }
+}
+
+#[test]
+fn grapheme_edits_keep_real_letters_together() {
+    let emoji = "👩🏽‍💻";
+    let marked = format!("東京{emoji}e\u{0301}");
+    let kept = format!("東京{emoji}");
+    let mut app = app_with_template();
+    app.template.as_mut().unwrap().name = marked;
+    app.selected_row = 0;
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(form_state(&app).get("name"), kept);
+    send_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(form_cursor(&app), "東京".len());
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(app.template.as_ref().unwrap().name, kept);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(form_state(&app).get("name"), kept);
+    let hit = {
+        let _ = field_row_text(&mut app, 80, 24, 0);
+        app.form_line_hits
+            .borrow()
+            .iter()
+            .find(|hit| hit.field_idx == 0)
+            .copied()
+            .expect("name field hit")
+    };
+    send_mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        hit.rect.x + 1,
+        hit.rect.y,
+    );
+    assert_eq!(form_cursor(&app), 0);
+}
+
+#[test]
+fn path_prompts_edit_with_the_same_keys() {
+    let mut app = chrome_app();
+    send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    let text = frame_text_sized(&mut app, 80, 24);
+    assert!(text.contains("Ctrl+U: clear"), "{text}");
+    send_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('X'), KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::NewPrompt { path, .. }) => assert_eq!(path, "./welcoXme"),
+        other => panic!("expected NewPrompt, got {other:?}"),
+    }
+    send_key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('Z'), KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::End, KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    match &app.modal {
+        Some(Modal::NewPrompt { path, cursor, .. }) => {
+            assert_eq!(path, "");
+            assert_eq!(*cursor, 0);
+        }
+        other => panic!("expected NewPrompt, got {other:?}"),
+    }
+
+    let mut app = chrome_app();
+    send_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+    let text = frame_text_sized(&mut app, 80, 24);
+    assert!(text.contains("Ctrl+U: clear"), "{text}");
+    assert!(text.contains("Enter: open"), "{text}");
+
+    let mut app = app_with_template();
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    let text = frame_text_sized(&mut app, 80, 24);
+    assert!(text.contains("Ctrl+U: clear"), "{text}");
+    assert!(text.contains("Enter or Ctrl+S: save"), "{text}");
 }

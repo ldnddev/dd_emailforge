@@ -231,6 +231,8 @@ pub(super) struct App {
     form_checkbox_hits: RefCell<Vec<(Rect, usize, usize)>>,
     /// Draw-time hit targets for textarea inner text (click-to-place cursor).
     form_textarea_hits: RefCell<Vec<form_textarea::TextareaHit>>,
+    /// Draw-time hit targets for single-line text and URL values.
+    form_line_hits: RefCell<Vec<form_textarea::LineHit>>,
     /// Issue index to reopen after a check jump is applied or cancelled.
     validation_resume: Option<usize>,
 }
@@ -320,6 +322,7 @@ impl App {
             form_expand_hits: RefCell::new(Vec::new()),
             form_checkbox_hits: RefCell::new(Vec::new()),
             form_textarea_hits: RefCell::new(Vec::new()),
+            form_line_hits: RefCell::new(Vec::new()),
             validation_resume: None,
         }
     }
@@ -752,6 +755,7 @@ impl App {
         }
         self.modal = Some(Modal::SavePrompt {
             path: "template.json".to_string(),
+            cursor: "template.json".len(),
         });
     }
 
@@ -830,6 +834,7 @@ impl App {
             self.quit_hold = Some(hold);
             self.modal = Some(Modal::SavePrompt {
                 path: "template.json".to_string(),
+                cursor: "template.json".len(),
             });
             return;
         };

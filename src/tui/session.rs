@@ -34,8 +34,10 @@ impl App {
 
     pub(in crate::tui) fn open_new_prompt(&mut self) {
         let starter = StarterKind::Welcome;
+        let path = format!("./{}", starter.as_str());
         self.modal = Some(Modal::NewPrompt {
-            path: format!("./{}", starter.as_str()),
+            cursor: path.len(),
+            path,
             starter,
         });
     }
@@ -46,14 +48,21 @@ impl App {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        self.modal = Some(Modal::OpenPrompt { path });
+        self.modal = Some(Modal::OpenPrompt {
+            cursor: path.len(),
+            path,
+        });
     }
 
     pub(in crate::tui) fn submit_new(&mut self, path: String, starter: StarterKind) {
         let raw = path.trim();
         if raw.is_empty() {
             self.push_toast(ToastLevel::Warning, "New path cannot be empty.");
-            self.modal = Some(Modal::NewPrompt { path, starter });
+            self.modal = Some(Modal::NewPrompt {
+                cursor: path.len(),
+                path,
+                starter,
+            });
             return;
         }
         let dir = PathBuf::from(raw);
@@ -68,7 +77,11 @@ impl App {
                         ToastLevel::Error,
                         format!("Created but failed to load: {e}"),
                     );
-                    self.modal = Some(Modal::NewPrompt { path, starter });
+                    self.modal = Some(Modal::NewPrompt {
+                        cursor: path.len(),
+                        path,
+                        starter,
+                    });
                 }
             },
             Err(err) => {
@@ -84,12 +97,17 @@ impl App {
                         ),
                     );
                     self.modal = Some(Modal::NewPrompt {
+                        cursor: suggested.len(),
                         path: suggested,
                         starter,
                     });
                 } else {
                     self.push_toast(ToastLevel::Warning, format!("{err:#}"));
-                    self.modal = Some(Modal::NewPrompt { path, starter });
+                    self.modal = Some(Modal::NewPrompt {
+                        cursor: path.len(),
+                        path,
+                        starter,
+                    });
                 }
             }
         }
@@ -99,7 +117,10 @@ impl App {
         let raw = path.trim();
         if raw.is_empty() {
             self.push_toast(ToastLevel::Warning, "Open path cannot be empty.");
-            self.modal = Some(Modal::OpenPrompt { path });
+            self.modal = Some(Modal::OpenPrompt {
+                cursor: path.len(),
+                path,
+            });
             return;
         }
         let p = PathBuf::from(raw);
@@ -112,12 +133,18 @@ impl App {
                 }
                 Err(e) => {
                     self.push_toast(ToastLevel::Error, format!("Failed to load: {e}"));
-                    self.modal = Some(Modal::OpenPrompt { path });
+                    self.modal = Some(Modal::OpenPrompt {
+                        cursor: path.len(),
+                        path,
+                    });
                 }
             },
             Err(e) => {
                 self.push_toast(ToastLevel::Warning, format!("{e:#}"));
-                self.modal = Some(Modal::OpenPrompt { path });
+                self.modal = Some(Modal::OpenPrompt {
+                    cursor: path.len(),
+                    path,
+                });
             }
         }
     }
@@ -182,7 +209,7 @@ impl App {
             .form
             .fields
             .get(state.focused_field)
-            .map(|f| state.get(f.id).chars().count())
+            .map(|f| crate::tui::form_textarea::text_end(state.get(f.id)))
             .unwrap_or(0);
         self.form_textarea_expanded = false;
         self.form_baseline = Some(super::modals::form_value_fp(&state));

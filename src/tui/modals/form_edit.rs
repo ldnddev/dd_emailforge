@@ -372,24 +372,20 @@ impl App {
             KeyCode::Tab if !expanded => {
                 state.focus_next();
                 *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
-                *cursor_pos = state
-                    .get(state.form.fields[state.focused_field].id)
-                    .chars()
-                    .count();
+                *cursor_pos = text_end(state.get(state.form.fields[state.focused_field].id));
             }
             KeyCode::BackTab if !expanded => {
                 state.focus_prev();
                 *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
-                *cursor_pos = state
-                    .get(state.form.fields[state.focused_field].id)
-                    .chars()
-                    .count();
+                *cursor_pos = text_end(state.get(state.form.fields[state.focused_field].id));
             }
             KeyCode::Left => {
                 if is_enum {
                     state.cycle_enum(false);
                 } else if is_checkboxes {
                     state.move_checkbox_cursor(-1);
+                } else if accepts_text {
+                    *cursor_pos = move_left(state.get(field_id), *cursor_pos);
                 } else if *cursor_pos > 0 {
                     *cursor_pos -= 1;
                 }
@@ -399,11 +395,8 @@ impl App {
                     state.cycle_enum(true);
                 } else if is_checkboxes {
                     state.move_checkbox_cursor(1);
-                } else {
-                    let len = state.get(field_id).chars().count();
-                    if *cursor_pos < len {
-                        *cursor_pos += 1;
-                    }
+                } else if accepts_text {
+                    *cursor_pos = move_right(state.get(field_id), *cursor_pos);
                 }
             }
             KeyCode::Up => {
@@ -414,10 +407,7 @@ impl App {
                 } else {
                     state.focus_prev();
                     *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
-                    *cursor_pos = state
-                        .get(state.form.fields[state.focused_field].id)
-                        .chars()
-                        .count();
+                    *cursor_pos = text_end(state.get(state.form.fields[state.focused_field].id));
                 }
             }
             KeyCode::Down => {
@@ -428,10 +418,7 @@ impl App {
                 } else {
                     state.focus_next();
                     *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
-                    *cursor_pos = state
-                        .get(state.form.fields[state.focused_field].id)
-                        .chars()
-                        .count();
+                    *cursor_pos = text_end(state.get(state.form.fields[state.focused_field].id));
                 }
             }
             KeyCode::PageUp if is_textarea => {
@@ -455,10 +442,16 @@ impl App {
             KeyCode::End if is_textarea => {
                 let wrap = textarea_wrap_width(&self.form_textarea_hits, focused_idx);
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    *cursor_pos = state.get(field_id).chars().count();
+                    *cursor_pos = text_end(state.get(field_id));
                 } else {
                     *cursor_pos = textarea_end(state.get(field_id), *cursor_pos, wrap);
                 }
+            }
+            KeyCode::Home if accepts_text => {
+                *cursor_pos = 0;
+            }
+            KeyCode::End if accepts_text => {
+                *cursor_pos = text_end(state.get(field_id));
             }
             KeyCode::Char(' ') if is_checkboxes => {
                 state.toggle_focused_checkbox();
@@ -467,6 +460,14 @@ impl App {
                 if accepts_text {
                     let current = state.get(field_id).to_string();
                     let (new, pos) = insert_char(&current, *cursor_pos, c);
+                    state.set(field_id, new);
+                    *cursor_pos = pos;
+                }
+            }
+            KeyCode::Delete => {
+                if accepts_text {
+                    let current = state.get(field_id).to_string();
+                    let (new, pos) = delete_char_after(&current, *cursor_pos);
                     state.set(field_id, new);
                     *cursor_pos = pos;
                 }
@@ -488,10 +489,7 @@ impl App {
                 } else {
                     state.focus_next();
                     *scroll_offset = auto_scroll_for_focus(state, *scroll_offset);
-                    *cursor_pos = state
-                        .get(state.form.fields[state.focused_field].id)
-                        .chars()
-                        .count();
+                    *cursor_pos = text_end(state.get(state.form.fields[state.focused_field].id));
                 }
             }
             _ => {}
@@ -609,7 +607,7 @@ impl App {
                         state.focused_field = idx;
                         let field_id = state.form.fields.get(idx).map(|f| f.id);
                         if let Some(field_id) = field_id {
-                            *cursor_pos = state.get(field_id).chars().count();
+                            *cursor_pos = crate::tui::form_textarea::text_end(state.get(field_id));
                         }
                     }
                     self.form_textarea_expanded = true;
@@ -643,6 +641,28 @@ impl App {
                 if self.form_textarea_expanded {
                     return Some(ModalResult::Continue);
                 }
+                let line_hit = self
+                    .form_line_hits
+                    .borrow()
+                    .iter()
+                    .find(|hit| contains_rect(hit.rect, x, y))
+                    .copied();
+                if let Some(hit) = line_hit {
+                    if let Some(Modal::FormEdit {
+                        state, cursor_pos, ..
+                    }) = self.modal.as_mut()
+                    {
+                        state.focused_field = hit.field_idx;
+                        let value = state.get(state.form.fields[hit.field_idx].id).to_string();
+                        let local_x = x.saturating_sub(hit.rect.x);
+                        *cursor_pos = crate::tui::form_textarea::single_line_cursor_from_click(
+                            &value,
+                            hit.scroll_cells,
+                            local_x,
+                        );
+                    }
+                    return Some(ModalResult::Continue);
+                }
                 if let Some((_, idx)) = self
                     .form_field_areas
                     .borrow()
@@ -656,7 +676,9 @@ impl App {
                     {
                         state.focused_field = idx;
                         state.checkbox_cursor = 0;
-                        *cursor_pos = state.get(state.form.fields[idx].id).chars().count();
+                        *cursor_pos = crate::tui::form_textarea::text_end(
+                            state.get(state.form.fields[idx].id),
+                        );
                     }
                 }
             }

@@ -1466,6 +1466,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

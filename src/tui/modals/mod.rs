@@ -14,12 +14,15 @@ pub(in crate::tui) enum Modal {
     },
     SavePrompt {
         path: String,
+        cursor: usize,
     },
     OpenPrompt {
         path: String,
+        cursor: usize,
     },
     NewPrompt {
         path: String,
+        cursor: usize,
         starter: crate::starters::StarterKind,
     },
     ConfirmPrompt {

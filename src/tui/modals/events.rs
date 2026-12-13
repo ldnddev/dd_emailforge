@@ -4,6 +4,42 @@ fn same_issue(a: &crate::validate::ValidateIssue, b: &crate::validate::ValidateI
     a.loc == b.loc && a.field == b.field && a.message == b.message
 }
 
+fn insert_pasted_path(path: &mut String, cursor: &mut usize, text: &str) {
+    let insert = crate::tui::form_textarea::sanitize_paste(text, false);
+    let (new_path, pos) = crate::tui::form_textarea::insert_str(path, *cursor, &insert);
+    *path = new_path;
+    *cursor = pos;
+}
+
+/// Home, End, arrows, Backspace, Delete, typing, and Ctrl+U clear.
+fn edit_path(path: String, cursor: usize, key: event::KeyEvent) -> (String, usize) {
+    use crate::tui::form_textarea::{
+        delete_char_after, delete_char_before, insert_char, move_left, move_right,
+    };
+    match key.code {
+        KeyCode::Home => (path, 0),
+        KeyCode::End => {
+            let end = path.len();
+            (path, end)
+        }
+        KeyCode::Left => {
+            let next = move_left(&path, cursor);
+            (path, next)
+        }
+        KeyCode::Right => {
+            let next = move_right(&path, cursor);
+            (path, next)
+        }
+        KeyCode::Backspace => delete_char_before(&path, cursor),
+        KeyCode::Delete => delete_char_after(&path, cursor),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => (String::new(), 0),
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            insert_char(&path, cursor, c)
+        }
+        _ => (path, cursor),
+    }
+}
+
 impl App {
     pub(in crate::tui) fn handle_modal_event(&mut self, evt: Event) -> Option<ModalResult> {
         let _ = self.modal.as_ref()?;
@@ -55,16 +91,16 @@ impl App {
 
     fn handle_modal_paste(&mut self, text: &str) -> Option<ModalResult> {
         match self.modal.as_mut() {
-            Some(Modal::SavePrompt { path }) => {
-                path.push_str(&crate::tui::form_textarea::sanitize_paste(text, false));
+            Some(Modal::SavePrompt { path, cursor }) => {
+                insert_pasted_path(path, cursor, text);
                 Some(ModalResult::Continue)
             }
-            Some(Modal::OpenPrompt { path }) => {
-                path.push_str(&crate::tui::form_textarea::sanitize_paste(text, false));
+            Some(Modal::OpenPrompt { path, cursor }) => {
+                insert_pasted_path(path, cursor, text);
                 Some(ModalResult::Continue)
             }
-            Some(Modal::NewPrompt { path, .. }) => {
-                path.push_str(&crate::tui::form_textarea::sanitize_paste(text, false));
+            Some(Modal::NewPrompt { path, cursor, .. }) => {
+                insert_pasted_path(path, cursor, text);
                 Some(ModalResult::Continue)
             }
             Some(Modal::FormEdit { .. }) => self.paste_into_form_edit(text),
@@ -95,8 +131,8 @@ impl App {
     }
 
     fn handle_save_prompt_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
-        let path = if let Some(Modal::SavePrompt { path }) = self.modal.take() {
-            path
+        let (path, cursor) = if let Some(Modal::SavePrompt { path, cursor }) = self.modal.take() {
+            (path, cursor)
         } else {
             return Some(ModalResult::CloseCancel);
         };
@@ -116,13 +152,13 @@ impl App {
                 let raw = path.trim();
                 if raw.is_empty() {
                     self.push_toast(ToastLevel::Warning, "Save path cannot be empty.");
-                    self.modal = Some(Modal::SavePrompt { path });
+                    self.modal = Some(Modal::SavePrompt { path, cursor });
                     Some(ModalResult::Continue)
                 } else {
                     let path_buf = std::path::PathBuf::from(raw);
                     if let Err(e) = self.commit_save_with_backup(&path_buf) {
                         self.push_toast(ToastLevel::Error, format!("Failed to save: {e}"));
-                        self.modal = Some(Modal::SavePrompt { path });
+                        self.modal = Some(Modal::SavePrompt { path, cursor });
                         Some(ModalResult::Continue)
                     } else {
                         self.announce_backup_save(&path_buf);
@@ -135,20 +171,9 @@ impl App {
                     }
                 }
             }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
-                self.modal = Some(Modal::SavePrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::SavePrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
             _ => {
-                self.modal = Some(Modal::SavePrompt { path });
+                let (path, cursor) = edit_path(path, cursor, key);
+                self.modal = Some(Modal::SavePrompt { path, cursor });
                 Some(ModalResult::Continue)
             }
         }
@@ -404,8 +429,8 @@ impl App {
     }
 
     fn handle_open_prompt_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
-        let path = if let Some(Modal::OpenPrompt { path }) = self.modal.take() {
-            path
+        let (path, cursor) = if let Some(Modal::OpenPrompt { path, cursor }) = self.modal.take() {
+            (path, cursor)
         } else {
             return Some(ModalResult::CloseCancel);
         };
@@ -418,28 +443,22 @@ impl App {
                 self.submit_open(path);
                 Some(ModalResult::Continue)
             }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
-                self.modal = Some(Modal::OpenPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::OpenPrompt { path: new_path });
-                Some(ModalResult::Continue)
-            }
             _ => {
-                self.modal = Some(Modal::OpenPrompt { path });
+                let (path, cursor) = edit_path(path, cursor, key);
+                self.modal = Some(Modal::OpenPrompt { path, cursor });
                 Some(ModalResult::Continue)
             }
         }
     }
 
     fn handle_new_prompt_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
-        let (path, starter) = if let Some(Modal::NewPrompt { path, starter }) = self.modal.take() {
-            (path, starter)
+        let (path, cursor, starter) = if let Some(Modal::NewPrompt {
+            path,
+            cursor,
+            starter,
+        }) = self.modal.take()
+        {
+            (path, cursor, starter)
         } else {
             return Some(ModalResult::CloseCancel);
         };
@@ -454,39 +473,36 @@ impl App {
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 let old_default = format!("./{}", starter.as_str());
+                let replaced = path.trim() == old_default;
                 let starter = if key.code == KeyCode::BackTab {
                     starter.prev()
                 } else {
                     starter.next()
                 };
-                let path = if path.trim() == old_default {
+                let path = if replaced {
                     format!("./{}", starter.as_str())
                 } else {
                     path
                 };
-                self.modal = Some(Modal::NewPrompt { path, starter });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Backspace => {
-                let mut new_path = path;
-                new_path.pop();
+                let cursor = if replaced {
+                    path.len()
+                } else {
+                    cursor.min(path.len())
+                };
                 self.modal = Some(Modal::NewPrompt {
-                    path: new_path,
-                    starter,
-                });
-                Some(ModalResult::Continue)
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut new_path = path;
-                new_path.push(c);
-                self.modal = Some(Modal::NewPrompt {
-                    path: new_path,
+                    path,
+                    cursor,
                     starter,
                 });
                 Some(ModalResult::Continue)
             }
             _ => {
-                self.modal = Some(Modal::NewPrompt { path, starter });
+                let (path, cursor) = edit_path(path, cursor, key);
+                self.modal = Some(Modal::NewPrompt {
+                    path,
+                    cursor,
+                    starter,
+                });
                 Some(ModalResult::Continue)
             }
         }

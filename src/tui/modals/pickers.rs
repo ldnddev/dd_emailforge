@@ -169,7 +169,7 @@ impl App {
                 }) = self.modal.as_mut()
                 {
                     state.set(&field_id, value.clone());
-                    *cursor_pos = state.get(&field_id).chars().count();
+                    *cursor_pos = crate::tui::form_textarea::text_end(state.get(&field_id));
                     self.push_toast(ToastLevel::Success, format!("Picked image: {value}"));
                 } else {
                     self.push_toast(

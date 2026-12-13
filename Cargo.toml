@@ -34,4 +34,6 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
 ldnddev_theme = { path = "crates/ldnddev_theme" }

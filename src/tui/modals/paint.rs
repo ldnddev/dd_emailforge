@@ -31,32 +31,44 @@ impl App {
             Modal::LoadError { message } => {
                 self.render_message_modal(frame, " Error ", message, &["Enter / Esc: dismiss"]);
             }
-            Modal::SavePrompt { path } => {
-                self.render_message_modal(
+            Modal::SavePrompt { path, cursor } => {
+                self.render_path_prompt(
                     frame,
                     " Save template ",
-                    &format!("Save file path:\n{path}"),
+                    "Save file path:",
+                    path,
+                    *cursor,
+                    "",
+                    &["Ctrl+U: clear"],
                     &["Enter or Ctrl+S: save", "Esc: cancel"],
                 );
             }
-            Modal::OpenPrompt { path } => {
-                self.render_message_modal(
+            Modal::OpenPrompt { path, cursor } => {
+                self.render_path_prompt(
                     frame,
                     " Open template ",
-                    &format!("Path to template.json or folder:\n{path}"),
+                    "Path to template.json or folder:",
+                    path,
+                    *cursor,
+                    "",
+                    &["Ctrl+U: clear"],
                     &["Enter: open", "Esc: cancel"],
                 );
             }
-            Modal::NewPrompt { path, starter } => {
-                self.render_message_modal(
+            Modal::NewPrompt {
+                path,
+                cursor,
+                starter,
+            } => {
+                self.render_path_prompt(
                     frame,
                     " New template ",
-                    &format!(
-                        "Folder:\n{path}\n\nStarter: {}\n{}",
-                        starter.as_str(),
-                        starter.summary()
-                    ),
-                    &["Tab: starter", "Enter: create", "Esc: cancel"],
+                    "Folder:",
+                    path,
+                    *cursor,
+                    &format!("\nStarter: {}\n{}", starter.as_str(), starter.summary()),
+                    &["Tab: starter"],
+                    &["Enter: create", "Ctrl+U: clear", "Esc: cancel"],
                 );
             }
             Modal::QuitPrompt => {
@@ -185,6 +197,144 @@ impl App {
         );
         let line = fit_segments(split[1].width as usize, &[], actions, "  ");
         frame.render_widget(Paragraph::new(line).style(action_style), split[1]);
+    }
+
+    /// Lead, one scrolled path row, trail, then the action row. The path keeps
+    /// its row so a long folder name stays editable when the body is tight.
+    fn render_path_prompt(
+        &self,
+        frame: &mut ratatui::Frame,
+        title: &str,
+        lead: &str,
+        path: &str,
+        cursor: usize,
+        trail: &str,
+        leading: &[&str],
+        trailing: &[&str],
+    ) {
+        use crate::tui::form_textarea::single_line_window;
+
+        let area = message_modal_rect(frame.area());
+        frame.render_widget(Clear, area);
+        let block = Block::default()
+            .title(title.to_string())
+            .borders(Borders::ALL)
+            .style(Style::default().bg(self.theme.modal_background))
+            .border_style(Style::default().fg(self.theme.border_active))
+            .title_style(
+                Style::default()
+                    .fg(self.theme.modal_header)
+                    .add_modifier(Modifier::BOLD),
+            );
+        frame.render_widget(block.clone(), area);
+        let inner = block.inner(area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let body_style = Style::default()
+            .fg(self.theme.modal_text)
+            .bg(self.theme.modal_background);
+        let action_style = Style::default()
+            .fg(self.theme.modal_labels)
+            .bg(self.theme.modal_background);
+        let action_h = u16::from(inner.height >= 2);
+        let path_h = u16::from(inner.height > action_h);
+        let rest = inner.height.saturating_sub(action_h.saturating_add(path_h));
+        let lead_rows = lead.lines().count().clamp(1, 2) as u16;
+        let lead_h = lead_rows.min(rest);
+        let trail_h = rest.saturating_sub(lead_h);
+        let mut y = inner.y;
+        if lead_h > 0 {
+            frame.render_widget(
+                Paragraph::new(lead)
+                    .style(body_style)
+                    .wrap(Wrap { trim: false }),
+                Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: lead_h,
+                },
+            );
+            y = y.saturating_add(lead_h);
+        }
+        if path_h > 0 {
+            let window = single_line_window(path, cursor, inner.width as usize);
+            let caret_col = window.caret_col;
+            frame.render_widget(
+                Paragraph::new(window.text).style(body_style),
+                Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: 1,
+                },
+            );
+            self.overlay_caret(frame, inner.x, y, inner.width, caret_col, path, cursor);
+            y = y.saturating_add(1);
+        }
+        if trail_h > 0 && !trail.is_empty() {
+            frame.render_widget(
+                Paragraph::new(trail)
+                    .style(body_style)
+                    .wrap(Wrap { trim: false }),
+                Rect {
+                    x: inner.x,
+                    y,
+                    width: inner.width,
+                    height: trail_h,
+                },
+            );
+        }
+        if action_h > 0 {
+            let line = fit_segments(inner.width as usize, leading, trailing, "  ");
+            frame.render_widget(
+                Paragraph::new(line).style(action_style),
+                Rect {
+                    x: inner.x,
+                    y: inner.y + inner.height - 1,
+                    width: inner.width,
+                    height: 1,
+                },
+            );
+        }
+    }
+
+    fn overlay_caret(
+        &self,
+        frame: &mut ratatui::Frame,
+        x: u16,
+        y: u16,
+        width: u16,
+        col: usize,
+        value: &str,
+        cursor: usize,
+    ) {
+        use crate::tui::form_textarea::caret_paint;
+
+        if width == 0 || col as u16 >= width {
+            return;
+        }
+        let (glyph, cols) = caret_paint(value, cursor);
+        let room = (width - col as u16) as usize;
+        let (paint, paint_w) = if cols > 0 && cols <= room {
+            (glyph, cols as u16)
+        } else {
+            (" ".to_string(), 1)
+        };
+        frame.render_widget(
+            Paragraph::new(paint).style(
+                Style::default()
+                    .fg(self.theme.text_inverse)
+                    .bg(self.theme.cursor),
+            ),
+            Rect {
+                x: x + col as u16,
+                y,
+                width: paint_w,
+                height: 1,
+            },
+        );
     }
 
     fn render_validation_errors_modal(
@@ -348,6 +498,7 @@ impl App {
         self.form_expand_hits.borrow_mut().clear();
         self.form_checkbox_hits.borrow_mut().clear();
         self.form_textarea_hits.borrow_mut().clear();
+        self.form_line_hits.borrow_mut().clear();
         if self.form_textarea_expanded {
             self.render_textarea_expand_modal(frame, state, cursor_pos);
             return;
@@ -736,6 +887,7 @@ impl App {
         match &field.kind {
             editform::FieldKind::Text { .. } | editform::FieldKind::Url { .. } => {
                 let value = state.get(field.id);
+                let window_cursor = if focused { cursor_pos } else { 0 };
                 if value.is_empty() {
                     let brand = self.template.as_ref().map(|t| &t.brand);
                     if let Some(placeholder) = field.resolved_placeholder(brand) {
@@ -748,27 +900,41 @@ impl App {
                             rect,
                         );
                     }
-                } else {
-                    frame.render_widget(Paragraph::new(value.to_string()).style(value_style), rect);
-                }
-                if focused && rect.width > 0 && rect.height > 0 {
-                    let col = cursor_pos.min(value.chars().count()) as u16;
-                    if col < rect.width {
-                        let ch = value.chars().nth(cursor_pos).unwrap_or(' ');
-                        frame.render_widget(
-                            Paragraph::new(ch.to_string()).style(
-                                Style::default()
-                                    .fg(self.theme.text_inverse)
-                                    .bg(self.theme.cursor),
-                            ),
-                            Rect {
-                                x: rect.x + col,
-                                y: rect.y,
-                                width: 1,
-                                height: 1,
-                            },
+                    if focused {
+                        self.overlay_caret(frame, rect.x, rect.y, rect.width, 0, value, cursor_pos);
+                    }
+                } else if rect.width > 0 {
+                    let window = single_line_window(value, window_cursor, rect.width as usize);
+                    frame.render_widget(Paragraph::new(window.text).style(value_style), rect);
+                    if focused {
+                        self.overlay_caret(
+                            frame,
+                            rect.x,
+                            rect.y,
+                            rect.width,
+                            window.caret_col,
+                            value,
+                            cursor_pos,
                         );
                     }
+                }
+                if rect.width > 0 && rect.height > 0 {
+                    let field_idx = state
+                        .form
+                        .fields
+                        .iter()
+                        .position(|item| item.id == field.id)
+                        .unwrap_or(state.focused_field);
+                    let scroll_cells = if value.is_empty() {
+                        0
+                    } else {
+                        single_line_window(value, window_cursor, rect.width as usize).scroll_cells
+                    };
+                    self.form_line_hits.borrow_mut().push(LineHit {
+                        rect,
+                        field_idx,
+                        scroll_cells,
+                    });
                 }
             }
             editform::FieldKind::Textarea { .. } => {
@@ -803,24 +969,15 @@ impl App {
                     let row = textarea_cursor_row(value, cursor_pos, wrap)
                         .saturating_sub(first_visible_row);
                     let col = textarea_cursor_col(value, cursor_pos, wrap);
-                    if (row as u16) < text_rect.height && (col as u16) < text_rect.width {
-                        let ch = value
-                            .chars()
-                            .nth(cursor_pos)
-                            .filter(|c| *c != '\n')
-                            .unwrap_or(' ');
-                        frame.render_widget(
-                            Paragraph::new(ch.to_string()).style(
-                                Style::default()
-                                    .fg(self.theme.text_inverse)
-                                    .bg(self.theme.cursor),
-                            ),
-                            Rect {
-                                x: text_rect.x + col as u16,
-                                y: text_rect.y + row as u16,
-                                width: 1,
-                                height: 1,
-                            },
+                    if (row as u16) < text_rect.height {
+                        self.overlay_caret(
+                            frame,
+                            text_rect.x,
+                            text_rect.y + row as u16,
+                            text_rect.width,
+                            col,
+                            value,
+                            cursor_pos,
                         );
                     }
                 }

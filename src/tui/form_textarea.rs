@@ -2,6 +2,8 @@
 use ratatui::Frame;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Paragraph;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use super::Rect;
 use super::editform;
@@ -66,41 +68,90 @@ pub(super) struct VisualLine {
 }
 
 pub(super) fn visual_lines(value: &str, wrap_width: Option<u16>) -> Vec<VisualLine> {
-    let chars: Vec<char> = value.chars().collect();
     let width = wrap_width.map(|w| w.max(1) as usize);
-    if chars.is_empty() {
+    if value.is_empty() {
         return vec![VisualLine { start: 0, len: 0 }];
     }
     let mut lines = Vec::new();
-    let mut i = 0;
     let mut row_start = 0;
-    while i < chars.len() {
-        if chars[i] == '\n' {
+    let mut row_cols = 0usize;
+    for (byte, cluster) in value.grapheme_indices(true) {
+        if cluster == "\n" {
             lines.push(VisualLine {
                 start: row_start,
-                len: i - row_start,
+                len: byte - row_start,
             });
-            i += 1;
-            row_start = i;
+            row_start = byte + cluster.len();
+            row_cols = 0;
             continue;
         }
-        if let Some(w) = width {
-            if i - row_start == w {
+        let cols = grapheme_cols(cluster);
+        if let Some(limit) = width {
+            if row_cols > 0 && row_cols + cols > limit {
                 lines.push(VisualLine {
                     start: row_start,
-                    len: w,
+                    len: byte - row_start,
                 });
-                row_start = i;
-                continue;
+                row_start = byte;
+                row_cols = 0;
             }
         }
-        i += 1;
+        row_cols += cols;
     }
     lines.push(VisualLine {
         start: row_start,
-        len: chars.len() - row_start,
+        len: value.len() - row_start,
     });
+    if lines.is_empty() {
+        lines.push(VisualLine { start: 0, len: 0 });
+    }
     lines
+}
+
+fn grapheme_cols(cluster: &str) -> usize {
+    if cluster == "\n" {
+        0
+    } else {
+        UnicodeWidthStr::width(cluster)
+    }
+}
+
+/// Byte offset of the grapheme that contains `cursor`, or `value.len()`.
+pub(super) fn snap(value: &str, cursor: usize) -> usize {
+    if cursor >= value.len() {
+        return value.len();
+    }
+    for (index, cluster) in value.grapheme_indices(true) {
+        if cursor < index + cluster.len() {
+            return index;
+        }
+    }
+    value.len()
+}
+
+pub(super) fn text_end(value: &str) -> usize {
+    value.len()
+}
+
+pub(super) fn move_left(value: &str, cursor: usize) -> usize {
+    let cursor = snap(value, cursor);
+    let mut previous = 0;
+    for (index, _) in value.grapheme_indices(true) {
+        if index >= cursor {
+            break;
+        }
+        previous = index;
+    }
+    previous
+}
+
+pub(super) fn move_right(value: &str, cursor: usize) -> usize {
+    let cursor = snap(value, cursor);
+    value
+        .grapheme_indices(true)
+        .map(|(index, _)| index)
+        .find(|index| *index > cursor)
+        .unwrap_or(value.len())
 }
 
 fn visual_row_for_cursor(lines: &[VisualLine], cursor_pos: usize) -> usize {
@@ -131,7 +182,6 @@ pub(super) fn render_textarea_display_window(
 ) -> (String, usize, usize) {
     let visible_rows = visible_rows.max(1);
     let lines = visual_lines(value, wrap_width);
-    let chars: Vec<char> = value.chars().collect();
     let cursor_row = visual_row_for_cursor(&lines, cursor_pos).min(lines.len().saturating_sub(1));
     let start = if focused {
         cursor_row.saturating_sub(visible_rows.saturating_sub(1))
@@ -141,7 +191,9 @@ pub(super) fn render_textarea_display_window(
     let end = (start + visible_rows).min(lines.len());
     let mut display = Vec::with_capacity(visible_rows);
     for line in lines.iter().take(end).skip(start) {
-        display.push(chars.iter().skip(line.start).take(line.len).collect());
+        let from = line.start.min(value.len());
+        let to = line.start.saturating_add(line.len).min(value.len());
+        display.push(value[from..to].to_string());
     }
     while display.len() < visible_rows {
         display.push(String::new());
@@ -211,8 +263,8 @@ pub(super) fn textarea_cursor_col(
     wrap_width: Option<u16>,
 ) -> usize {
     let lines = visual_lines(value, wrap_width);
-    let row = visual_row_for_cursor(&lines, cursor_pos);
-    cursor_pos.saturating_sub(lines[row].start)
+    let row = visual_row_for_cursor(&lines, cursor_pos).min(lines.len().saturating_sub(1));
+    cells_until(value, lines[row], cursor_pos)
 }
 
 pub(super) fn textarea_move_cursor_vertical(
@@ -223,12 +275,11 @@ pub(super) fn textarea_move_cursor_vertical(
 ) -> usize {
     let lines = visual_lines(value, wrap_width);
     let row = visual_row_for_cursor(&lines, cursor_pos).min(lines.len().saturating_sub(1));
-    let col = cursor_pos.saturating_sub(lines[row].start);
+    let col = cells_until(value, lines[row], cursor_pos);
     let target_row = row
         .saturating_add_signed(row_delta)
         .min(lines.len().saturating_sub(1));
-    let line = lines[target_row];
-    line.start + col.min(line.len)
+    byte_at_cell(value, lines[target_row], col)
 }
 
 pub(super) fn textarea_home(value: &str, cursor_pos: usize, wrap_width: Option<u16>) -> usize {
@@ -245,14 +296,18 @@ pub(super) fn textarea_end(value: &str, cursor_pos: usize, wrap_width: Option<u1
         return line.start;
     }
     let soft = row + 1 < lines.len() && lines[row + 1].start == line.start + line.len;
-    if soft {
-        line.start + line.len - 1
-    } else {
-        line.start + line.len
+    if !soft {
+        return line.start + line.len;
     }
+    let text = &value[line.start..line.start + line.len];
+    let mut last = line.start;
+    for (index, _) in text.grapheme_indices(true) {
+        last = line.start + index;
+    }
+    last
 }
 
-/// Map a click in the visible text rect to a char cursor index.
+/// Map a click in the visible text rect to a byte cursor on a grapheme boundary.
 pub(super) fn textarea_cursor_from_click(
     value: &str,
     wrap_width: Option<u16>,
@@ -264,8 +319,121 @@ pub(super) fn textarea_cursor_from_click(
     let row = first_visible_row
         .saturating_add(local_y as usize)
         .min(lines.len().saturating_sub(1));
-    let line = lines[row];
-    line.start + (local_x as usize).min(line.len)
+    byte_at_cell(value, lines[row], local_x as usize)
+}
+
+fn cells_until(value: &str, line: VisualLine, cursor: usize) -> usize {
+    let end = snap(value, cursor).clamp(line.start, line.start + line.len);
+    grapheme_cols(&value[line.start..end])
+}
+
+fn byte_at_cell(value: &str, line: VisualLine, cell: usize) -> usize {
+    let start = line.start.min(value.len());
+    let end = line.start.saturating_add(line.len).min(value.len());
+    let mut col = 0usize;
+    for (index, cluster) in value[start..end].grapheme_indices(true) {
+        let width = grapheme_cols(cluster);
+        if width == 0 {
+            continue;
+        }
+        if cell < col + width {
+            return start + index;
+        }
+        col += width;
+    }
+    end
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LineHit {
+    pub rect: Rect,
+    pub field_idx: usize,
+    pub scroll_cells: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LineWindow {
+    pub text: String,
+    pub caret_col: usize,
+    pub scroll_cells: usize,
+}
+
+/// Visible slice of a single-line field. The caret column stays inside `width`.
+pub(super) fn single_line_window(value: &str, cursor: usize, width: usize) -> LineWindow {
+    if width == 0 {
+        return LineWindow {
+            text: String::new(),
+            caret_col: 0,
+            scroll_cells: 0,
+        };
+    }
+    let cursor = snap(value, cursor);
+    let mut parts = Vec::new();
+    let mut cells = 0usize;
+    for (index, cluster) in value.grapheme_indices(true) {
+        let cols = grapheme_cols(cluster);
+        parts.push((index, cells, cols));
+        cells += cols;
+    }
+    let caret_cells = parts
+        .iter()
+        .find(|(index, _, _)| *index == cursor)
+        .map(|(_, before, _)| *before)
+        .unwrap_or(cells);
+    let target = caret_cells.saturating_sub(width.saturating_sub(1));
+    let mut scroll = 0usize;
+    for (_, before, _) in &parts {
+        if *before <= target {
+            scroll = *before;
+        } else {
+            break;
+        }
+    }
+    let mut text = String::new();
+    for (index, before, _) in &parts {
+        if *before < scroll || *before >= scroll + width {
+            continue;
+        }
+        if let Some(cluster) = value[*index..].graphemes(true).next() {
+            text.push_str(cluster);
+        }
+    }
+    LineWindow {
+        text,
+        caret_col: caret_cells - scroll,
+        scroll_cells: scroll,
+    }
+}
+
+pub(super) fn single_line_cursor_from_click(
+    value: &str,
+    scroll_cells: usize,
+    local_x: u16,
+) -> usize {
+    byte_at_cell(
+        value,
+        VisualLine {
+            start: 0,
+            len: value.len(),
+        },
+        scroll_cells + local_x as usize,
+    )
+}
+
+/// Grapheme under the caret, or a space when the caret is past the end.
+pub(super) fn caret_paint(value: &str, cursor: usize) -> (String, usize) {
+    let cursor = snap(value, cursor);
+    let cluster = if cursor >= value.len() {
+        " "
+    } else {
+        value[cursor..]
+            .graphemes(true)
+            .next()
+            .filter(|cluster| *cluster != "\n" && !cluster.is_empty())
+            .unwrap_or(" ")
+    };
+    let width = grapheme_cols(cluster).max(1);
+    (cluster.to_string(), width)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,19 +457,21 @@ pub(super) fn auto_scroll_for_focus(state: &editform::EditFormState, current_scr
 }
 
 pub(super) fn insert_char(value: &str, cursor_pos: usize, ch: char) -> (String, usize) {
-    let mut chars: Vec<char> = value.chars().collect();
-    let pos = cursor_pos.min(chars.len());
-    chars.insert(pos, ch);
-    (chars.into_iter().collect(), pos + 1)
+    let pos = snap(value, cursor_pos);
+    let mut out = String::with_capacity(value.len() + ch.len_utf8());
+    out.push_str(&value[..pos]);
+    out.push(ch);
+    out.push_str(&value[pos..]);
+    (out, pos + ch.len_utf8())
 }
 
 pub(super) fn insert_str(value: &str, cursor_pos: usize, insert: &str) -> (String, usize) {
-    let mut chars: Vec<char> = value.chars().collect();
-    let pos = cursor_pos.min(chars.len());
-    let insert_chars: Vec<char> = insert.chars().collect();
-    let n = insert_chars.len();
-    chars.splice(pos..pos, insert_chars);
-    (chars.into_iter().collect(), pos + n)
+    let pos = snap(value, cursor_pos);
+    let mut out = String::with_capacity(value.len() + insert.len());
+    out.push_str(&value[..pos]);
+    out.push_str(insert);
+    out.push_str(&value[pos..]);
+    (out, pos + insert.len())
 }
 
 pub(super) fn sanitize_paste(text: &str, keep_newlines: bool) -> String {
@@ -314,13 +484,27 @@ pub(super) fn sanitize_paste(text: &str, keep_newlines: bool) -> String {
 }
 
 pub(super) fn delete_char_before(value: &str, cursor_pos: usize) -> (String, usize) {
-    let mut chars: Vec<char> = value.chars().collect();
-    let pos = cursor_pos.min(chars.len());
-    if pos == 0 {
+    let cursor = snap(value, cursor_pos);
+    if cursor == 0 {
         return (value.to_string(), 0);
     }
-    chars.remove(pos - 1);
-    (chars.into_iter().collect(), pos - 1)
+    let previous = move_left(value, cursor);
+    let mut out = String::with_capacity(value.len());
+    out.push_str(&value[..previous]);
+    out.push_str(&value[cursor..]);
+    (out, previous)
+}
+
+pub(super) fn delete_char_after(value: &str, cursor_pos: usize) -> (String, usize) {
+    let cursor = snap(value, cursor_pos);
+    let next = move_right(value, cursor);
+    if next == cursor {
+        return (value.to_string(), cursor);
+    }
+    let mut out = String::with_capacity(value.len());
+    out.push_str(&value[..cursor]);
+    out.push_str(&value[next..]);
+    (out, cursor)
 }
 
 #[cfg(test)]
@@ -393,5 +577,47 @@ mod tests {
         assert_eq!(total, 3);
         assert_eq!(first, 0);
         assert_eq!(display, "abcd\nefgh");
+    }
+
+    #[test]
+    fn wide_letters_wrap_and_click_by_cells() {
+        let value = "東京東京";
+        let lines = visual_lines(value, Some(4));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            &value[lines[0].start..lines[0].start + lines[0].len],
+            "東京"
+        );
+        assert_eq!(textarea_cursor_col(value, "東".len(), None), 2);
+        assert_eq!(textarea_cursor_from_click(value, None, 0, 1, 0), 0);
+        assert_eq!(textarea_cursor_from_click(value, None, 0, 2, 0), "東".len());
+    }
+
+    #[test]
+    fn backspace_removes_one_grapheme() {
+        let emoji = "👩🏽‍💻";
+        let value = format!("東京{emoji}e\u{0301}");
+        assert_eq!(value.graphemes(true).count(), 4);
+        let (without_accent, cursor) = delete_char_before(&value, value.len());
+        assert_eq!(without_accent, format!("東京{emoji}"));
+        assert_eq!(cursor, without_accent.len());
+        let before_emoji = move_left(&without_accent, without_accent.len());
+        assert_eq!(&without_accent[before_emoji..], emoji);
+        let (without_emoji, _) = delete_char_before(&without_accent, without_accent.len());
+        assert_eq!(without_emoji, "東京");
+    }
+
+    #[test]
+    fn long_line_scrolls_the_caret_into_view() {
+        let url = format!("https://example.com/{}?utm=END99", "a".repeat(180));
+        assert!(url.len() >= 200);
+        let window = single_line_window(&url, url.len(), 40);
+        assert!(window.caret_col < 40);
+        assert!(window.text.ends_with("END99"));
+        assert!(!window.text.contains("https://"));
+        assert_eq!(
+            single_line_window(&url, 0, 40).text.starts_with("https://"),
+            true
+        );
     }
 }
