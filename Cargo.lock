@@ -1456,7 +1456,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dd_emailforge"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "dd_emailforge_gui"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "anyhow",
  "dd_emailforge",

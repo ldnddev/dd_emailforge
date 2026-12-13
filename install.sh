@@ -21,7 +21,7 @@
 #   PREFIX=$HOME/.local                       # binary lives at $PREFIX/bin/dd_emailforge
 #   CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/ldnddev
 #   XDG_DATA_HOME=$HOME/.local/share          # Linux launcher dir is $XDG_DATA_HOME/applications
-#   VERSION=latest                            # or v0.9.10 / 0.9.10
+#   VERSION=latest                            # or v0.9.11 / 0.9.11
 #   REPO=ldnddev/dd_emailforge
 #   DOWNLOAD_BASE=https://…/download          # optional mirror (also accepts file://)
 #   GITHUB_TOKEN=…                            # optional; private repos / higher rate limits
@@ -190,7 +190,7 @@ Override defaults via env vars:
   PREFIX=$HOME/.local                       # binary lives at $PREFIX/bin/dd_emailforge
   CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/ldnddev
   XDG_DATA_HOME=$HOME/.local/share          # Linux launcher dir is $XDG_DATA_HOME/applications
-  VERSION=latest                            # or v0.9.10 / 0.9.10
+  VERSION=latest                            # or v0.9.11 / 0.9.11
   REPO=ldnddev/dd_emailforge
   DOWNLOAD_BASE=https://…/download          # optional mirror (also accepts file://)
   GITHUB_TOKEN=…                            # optional; private repos / higher rate limits
