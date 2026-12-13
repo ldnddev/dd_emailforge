@@ -293,13 +293,15 @@ fn cmd_preview(path: &PathBuf, port: u16) -> ExitCode {
         preheader: template.preheader.clone(),
     }));
     let bind = format!("127.0.0.1:{port}");
-    let (bound, _join) = match preview::start_http(root.clone(), compiled.clone(), meta, &bind) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("preview server: {e}");
-            return ExitCode::from(1);
-        }
-    };
+    let control = preview::PreviewControl::new();
+    let (bound, join) =
+        match preview::start_http(root.clone(), compiled.clone(), meta, control.clone(), &bind) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("preview server: {e}");
+                return ExitCode::from(1);
+            }
+        };
     let origin = format!("http://127.0.0.1:{bound}");
     let mjml_path = preview_dir.join("template.mjml");
     if let Err(e) = crate::emit::write_mjml(
@@ -323,6 +325,8 @@ fn cmd_preview(path: &PathBuf, port: u16) -> ExitCode {
     eprintln!("Serving wrapper at {url}");
     let _ = tui_open_browser_cli(&url);
     preview::wait_for_interrupt();
+    control.request_stop();
+    let _ = join.join();
     ExitCode::SUCCESS
 }
 

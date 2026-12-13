@@ -2060,6 +2060,69 @@ fn preview_edit_keeps_the_exported_pair_free_of_loopback_urls() {
     let _ = std::fs::remove_dir_all(&snapshot);
 }
 
+#[test]
+fn switching_projects_stops_the_preview_and_serves_the_new_logo() {
+    use crate::preview::{PreviewMeta, PreviewSession};
+
+    let project_a = unique_temp("preview-a");
+    let project_b = unique_temp("preview-b");
+    std::fs::create_dir_all(project_a.join("images")).unwrap();
+    std::fs::create_dir_all(project_b.join("images")).unwrap();
+    std::fs::write(project_a.join("images/logo.png"), b"LOGO-A").unwrap();
+    std::fs::write(project_b.join("images/logo.png"), b"LOGO-B").unwrap();
+    let session = PreviewSession::start_tui(
+        project_a.clone(),
+        project_a.join(".preview/template.html"),
+        PreviewMeta {
+            subject: "Project A".into(),
+            preheader: String::new(),
+        },
+        None,
+    )
+    .unwrap();
+    let port_a = session.port;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let from_a = preview_http(port_a, "/images/logo.png");
+    assert!(from_a.contains("LOGO-A"), "{from_a}");
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(crate::model::Template::minimal()),
+        Some(project_a.join("template.json")),
+    );
+    app.preview = Some(session);
+    let mut next = crate::model::Template::minimal();
+    next.name = "project-b".into();
+    app.adopt_template(next, project_b.join("template.json"));
+    assert!(app.preview.is_none());
+    assert!(
+        std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port_a)),
+            std::time::Duration::from_millis(200),
+        )
+        .is_err(),
+        "project A preview kept listening"
+    );
+    let session_b = PreviewSession::start_tui(
+        project_b.clone(),
+        project_b.join(".preview/template.html"),
+        PreviewMeta {
+            subject: "Project B".into(),
+            preheader: String::new(),
+        },
+        None,
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let from_b = preview_http(session_b.port, "/images/logo.png");
+    assert!(from_b.contains("LOGO-B"), "{from_b}");
+    assert!(!from_b.contains("LOGO-A"), "{from_b}");
+    drop(session_b);
+    let _ = std::fs::remove_dir_all(&project_a);
+    let _ = std::fs::remove_dir_all(&project_b);
+}
+
 fn preview_http(port: u16, path: &str) -> String {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("preview connect");

@@ -146,6 +146,7 @@ impl App {
         self.quit_after_save = false;
         self.paused_form_edit_modal = None;
         self.details_sync_id = None;
+        self.preview = None;
     }
 
     pub(in crate::tui) fn jump_to_issue(&mut self, issue: &ValidateIssue) {

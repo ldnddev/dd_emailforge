@@ -2,7 +2,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
@@ -17,39 +17,123 @@ pub struct PreviewMeta {
     pub preheader: String,
 }
 
+/// Shared preview lifecycle. Dropping the session stops the listener.
+#[derive(Clone)]
+pub struct PreviewControl {
+    inner: Arc<PreviewInner>,
+}
+
+struct PreviewInner {
+    stop: AtomicBool,
+    /// Build the watcher is currently producing. Starts at 1.
+    generation: AtomicU64,
+    /// Generation whose compile reported an error. Zero means none.
+    failed_at: AtomicU64,
+}
+
+impl PreviewControl {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(PreviewInner {
+                stop: AtomicBool::new(false),
+                generation: AtomicU64::new(1),
+                failed_at: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    pub fn note_compiling(&self) {
+        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn note_failed(&self) {
+        let generation = self.inner.generation.load(Ordering::SeqCst);
+        self.inner.failed_at.store(generation, Ordering::SeqCst);
+    }
+
+    pub fn request_stop(&self) {
+        self.inner.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.inner.stop.load(Ordering::SeqCst)
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::SeqCst)
+    }
+
+    fn failed_at(&self) -> u64 {
+        self.inner.failed_at.load(Ordering::SeqCst)
+    }
+}
+
 pub struct PreviewSession {
-    _join: JoinHandle<()>,
+    join: Option<JoinHandle<()>>,
     pub watch: Option<MjmlWatch>,
     pub port: u16,
     pub meta: Arc<Mutex<PreviewMeta>>,
+    control: PreviewControl,
+}
+
+impl Drop for PreviewSession {
+    fn drop(&mut self) {
+        self.control.request_stop();
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 struct HttpState {
     template_root: PathBuf,
     compiled: PathBuf,
     meta: Arc<Mutex<PreviewMeta>>,
+    control: PreviewControl,
+    observed: Mutex<ObservedRev>,
+}
+
+struct ObservedRev {
+    /// Last good compiled fingerprint. Kept while a newer build is in flight.
+    good: Option<String>,
+    ready_generation: u64,
 }
 
 pub fn start_http(
     template_root: PathBuf,
     compiled: PathBuf,
     meta: Arc<Mutex<PreviewMeta>>,
+    control: PreviewControl,
     bind: &str,
 ) -> std::io::Result<(u16, JoinHandle<()>)> {
     let listener = TcpListener::bind(bind)?;
+    listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
     let state = Arc::new(HttpState {
         template_root,
         compiled,
         meta,
+        control,
+        observed: Mutex::new(ObservedRev {
+            good: None,
+            ready_generation: 0,
+        }),
     });
     let handle = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(stream) = stream {
-                let state = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    let _ = handle_client(stream, &state);
-                });
+        while !state.control.stop_requested() {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let state = Arc::clone(&state);
+                    std::thread::spawn(move || {
+                        let _ = handle_client(stream, &state);
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
         }
     });
@@ -64,13 +148,29 @@ impl PreviewSession {
         watch: Option<MjmlWatch>,
     ) -> std::io::Result<Self> {
         let meta = Arc::new(Mutex::new(meta));
-        let (port, join) = start_http(template_root, compiled, Arc::clone(&meta), "127.0.0.1:0")?;
+        let control = PreviewControl::new();
+        let (port, join) = start_http(
+            template_root,
+            compiled,
+            Arc::clone(&meta),
+            control.clone(),
+            "127.0.0.1:0",
+        )?;
         Ok(Self {
-            _join: join,
+            join: Some(join),
             watch,
             port,
             meta,
+            control,
         })
+    }
+
+    pub fn note_compiling(&self) {
+        self.control.note_compiling();
+    }
+
+    pub fn note_failed(&self) {
+        self.control.note_failed();
     }
 
     pub fn url(&self) -> String {
@@ -225,19 +325,10 @@ fn route(path: &str, state: &HttpState) -> (&'static str, Vec<u8>, &'static str,
             ),
             CompiledFile::Denied => not_found(),
         },
-        "/__mtime" => {
-            let secs = resolved_compiled(state)
-                .and_then(|path| std::fs::metadata(path).ok())
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            (
-                "200 OK",
-                secs.to_string().into_bytes(),
-                "text/plain; charset=utf-8",
-                CSP_DATA,
-            )
+        "/__rev" => {
+            let body =
+                serde_json::to_vec(&revision_snapshot(state)).unwrap_or_else(|_| b"{}".to_vec());
+            ("200 OK", body, "application/json", CSP_DATA)
         }
         "/__meta" => {
             let meta = state.meta.lock().map(|g| g.clone()).unwrap_or(PreviewMeta {
@@ -269,9 +360,66 @@ fn load_compiled(state: &HttpState) -> CompiledFile {
         };
     };
     match std::fs::read(path) {
-        Ok(bytes) => CompiledFile::Html(bytes),
-        Err(_) => CompiledFile::Missing,
+        Ok(bytes) if !bytes.is_empty() => CompiledFile::Html(bytes),
+        _ => CompiledFile::Missing,
     }
+}
+
+#[derive(Serialize)]
+struct RevisionSnapshot {
+    rev: Option<String>,
+    failed: bool,
+    compiling: bool,
+}
+
+/// Nanosecond mtime, length, and a content hash. Two writes in the same second
+/// differ when the bytes differ, even if the filesystem clock is coarse.
+fn compiled_fingerprint(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let nanos = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(format!("{nanos:x}-{:x}-{:x}", bytes.len(), fnv64(&bytes)))
+}
+
+fn fnv64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn revision_snapshot(state: &HttpState) -> RevisionSnapshot {
+    let current = resolved_compiled(state).and_then(|path| compiled_fingerprint(&path));
+    let generation = state.control.generation();
+    let failed = state.control.failed_at() == generation && generation != 0;
+    let mut observed = state.observed.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(fingerprint) = current.clone() {
+        if !failed && observed.good.as_deref() != Some(fingerprint.as_str()) {
+            observed.good = Some(fingerprint);
+            observed.ready_generation = generation;
+        }
+    }
+    let compiling = observed.ready_generation != generation && !failed;
+    RevisionSnapshot {
+        rev: observed.good.clone(),
+        failed,
+        compiling,
+    }
+}
+
+/// The wrapper reloads a frame on the first ready revision and on each later
+/// change. A failed build keeps the revision already on screen.
+pub fn should_reload_frame(last_rev: Option<&str>, rev: Option<&str>, failed: bool) -> bool {
+    !failed && rev.is_some() && rev != last_rev
 }
 
 /// Compiled HTML must be a real file under `{template}/.preview`.
@@ -385,6 +533,7 @@ pub fn wrapper_html(meta: &PreviewMeta) -> String {
 <style>
   body {{ margin:0; background:#111; color:#eee; font:14px/1.4 system-ui,sans-serif; }}
   header {{ padding:12px 16px; border-bottom:1px solid #333; }}
+  #status {{ margin-top:8px; color:#ccc; }}
   .k {{ color:#888; font-size:11px; text-transform:uppercase; }}
   .canvases {{ display:flex; gap:24px; padding:16px; align-items:flex-start; overflow:auto; }}
   figure {{ margin:0; }}
@@ -398,36 +547,46 @@ pub fn wrapper_html(meta: &PreviewMeta) -> String {
   <div id="subject">{subject}</div>
   <div class="k" style="margin-top:8px">Preheader</div>
   <div id="preheader">{preheader}</div>
+  <div id="status">Compiling</div>
 </header>
 <div class="canvases">
   <figure>
-    <iframe id="desk" src="/compiled.html" width="600" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <iframe id="desk" src="about:blank" width="600" title="Desktop preview" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
     <figcaption>600px</figcaption>
   </figure>
   <figure>
-    <iframe id="mob" src="/compiled.html" width="320" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <iframe id="mob" src="about:blank" width="320" title="Mobile preview" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
     <figcaption>320px</figcaption>
   </figure>
 </div>
 <script>
-let lastMtime = null;
+let lastRev = null;
 function applyMeta(data) {{
   document.getElementById('subject').textContent = data.subject || '';
   document.getElementById('preheader').textContent = data.preheader || '';
 }}
+function showStatus(text) {{
+  document.getElementById('status').textContent = text;
+}}
 async function tick() {{
   try {{
-    const m = await fetch('/__mtime').then(r => r.text());
-    if (lastMtime !== null && m !== lastMtime) {{
-      const bust = '/compiled.html?t=' + m;
+    const data = await fetch('/__rev').then(r => r.json());
+    if (data.rev && data.rev !== lastRev && !data.failed) {{
+      const bust = '/compiled.html?t=' + encodeURIComponent(data.rev);
       document.getElementById('desk').src = bust;
       document.getElementById('mob').src = bust;
+      lastRev = data.rev;
     }}
-    lastMtime = m;
+    if (data.failed) showStatus('Last build failed');
+    else if (data.compiling || !data.rev) showStatus('Compiling');
+    else showStatus('Up to date');
     const meta = await fetch('/__meta').then(r => r.json());
     applyMeta(meta);
-  }} catch (e) {{}}
+  }} catch (e) {{
+    showStatus('Disconnected');
+  }}
 }}
+tick();
 setInterval(tick, 700);
 </script>
 </body>
@@ -437,7 +596,7 @@ setInterval(tick, 700);
 }
 
 pub fn wrapper_markers() -> &'static [&'static str] {
-    &["/__mtime", "compiled.html?t=", "iframe"]
+    &["/__rev", "compiled.html?t=", "iframe"]
 }
 
 pub fn html_contains_wrapper_markers(html: &str) -> bool {
@@ -508,7 +667,14 @@ mod tests {
             subject: "Hello <b>&\"x".into(),
             preheader: "pre <em>".into(),
         }));
-        let (port, _h) = start_http(dir.clone(), compiled, meta, "127.0.0.1:0").unwrap();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled,
+            meta,
+            PreviewControl::new(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let body = http_get(port, "/");
         assert!(body.contains("Hello &lt;b&gt;&amp;&quot;x"));
@@ -528,7 +694,14 @@ mod tests {
             preheader: "p".into(),
         }));
         let live = Arc::clone(&meta);
-        let (port, _h) = start_http(dir.clone(), compiled, meta, "127.0.0.1:0").unwrap();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled,
+            meta,
+            PreviewControl::new(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let body = http_get(port, "/__meta");
         let json = body.split("\r\n\r\n").nth(1).unwrap_or(&body);
@@ -555,7 +728,14 @@ mod tests {
             subject: "s".into(),
             preheader: String::new(),
         }));
-        let (port, _h) = start_http(dir.clone(), compiled, meta, "127.0.0.1:0").unwrap();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled,
+            meta,
+            PreviewControl::new(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let denied = http_get(port, "/../Cargo.toml");
         assert!(denied.contains("Not Found") || denied.contains("404"));
@@ -579,7 +759,14 @@ mod tests {
             subject: "s".into(),
             preheader: String::new(),
         }));
-        let (port, _h) = start_http(dir.clone(), compiled, meta, "127.0.0.1:0").unwrap();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled,
+            meta,
+            PreviewControl::new(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let leaked = http_get(port, "/images/leak.txt");
         assert!(leaked.contains("404") || leaked.contains("Not Found"));
@@ -623,7 +810,14 @@ mod tests {
             subject: "s".into(),
             preheader: String::new(),
         }));
-        let (port, _h) = start_http(dir.clone(), compiled, meta, "127.0.0.1:0").unwrap();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled,
+            meta,
+            PreviewControl::new(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let body = http_get(port, "/compiled.html");
         assert!(body.contains("compiling"));
@@ -637,8 +831,93 @@ mod tests {
             preheader: "p".into(),
         });
         assert!(html_contains_wrapper_markers(&html));
+        assert!(html.contains(">Compiling<"));
+        assert!(html.contains("Up to date"));
+        assert!(html.contains("Last build failed"));
+        assert!(html.contains("Disconnected"));
+        assert!(html.contains("data.rev !== lastRev"));
+        assert!(html.contains("!data.failed"));
+        assert!(html.contains("src=\"about:blank\""));
         let t = crate::model::Template::minimal();
         let mjml = crate::emit::emit_mjml(&t, crate::emit::EmitMode::Export).unwrap();
         assert!(!html_contains_wrapper_markers(&mjml));
+    }
+
+    #[test]
+    fn first_ready_revision_reloads_and_later_writes_in_one_second_do_too() {
+        assert!(should_reload_frame(None, Some("ready"), false));
+        assert!(!should_reload_frame(Some("ready"), Some("ready"), false));
+        assert!(should_reload_frame(Some("one"), Some("two"), false));
+        assert!(!should_reload_frame(Some("one"), Some("two"), true));
+        assert!(!should_reload_frame(None, None, false));
+
+        let dir = temp_dir();
+        let compiled = dir.join(".preview/template.html");
+        std::fs::create_dir_all(compiled.parent().unwrap()).unwrap();
+        let meta = Arc::new(Mutex::new(PreviewMeta {
+            subject: "s".into(),
+            preheader: String::new(),
+        }));
+        let control = PreviewControl::new();
+        let (port, _h) = start_http(
+            dir.clone(),
+            compiled.clone(),
+            meta,
+            control.clone(),
+            "127.0.0.1:0",
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let waiting = rev_json(port);
+        assert!(waiting["rev"].is_null(), "{waiting}");
+        assert_eq!(waiting["compiling"], true);
+
+        std::fs::write(&compiled, b"GOOD-FRAME-0001").unwrap();
+        let first = rev_json(port);
+        let first_rev = first["rev"].as_str().unwrap().to_string();
+        assert_eq!(first["failed"], false, "{first}");
+        assert_eq!(first["compiling"], false, "{first}");
+        assert!(should_reload_frame(None, Some(&first_rev), false));
+
+        std::fs::write(&compiled, b"GOOD-FRAME-0002").unwrap();
+        let second = rev_json(port);
+        let second_rev = second["rev"].as_str().unwrap();
+        assert_ne!(second_rev, first_rev);
+        assert!(should_reload_frame(
+            Some(&first_rev),
+            Some(second_rev),
+            false
+        ));
+
+        control.note_compiling();
+        control.note_failed();
+        std::fs::write(&compiled, b"BAD-FRAME-XXXX").unwrap();
+        let failed = rev_json(port);
+        assert_eq!(failed["failed"], true, "{failed}");
+        assert_eq!(failed["rev"].as_str().unwrap(), second_rev);
+        assert!(!should_reload_frame(
+            Some(second_rev),
+            failed["rev"].as_str(),
+            true
+        ));
+
+        control.note_compiling();
+        std::fs::write(&compiled, b"RECOVERED-FRAME!").unwrap();
+        let recovered = rev_json(port);
+        assert_eq!(recovered["failed"], false, "{recovered}");
+        assert_ne!(recovered["rev"].as_str().unwrap(), second_rev);
+        assert!(should_reload_frame(
+            Some(second_rev),
+            recovered["rev"].as_str(),
+            false
+        ));
+        control.request_stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn rev_json(port: u16) -> serde_json::Value {
+        let body = http_get(port, "/__rev");
+        let json = body.split("\r\n\r\n").nth(1).unwrap_or(&body);
+        serde_json::from_str(json).unwrap_or_else(|err| panic!("{err}: {body}"))
     }
 }

@@ -211,6 +211,8 @@ impl App {
             let mjml_path = root.join(".preview").join("template.mjml");
             if let Err(err) = write_mjml(&template, &mjml_path, EmitMode::Preview { origin }) {
                 self.push_toast(ToastLevel::Error, format!("Failed to write MJML: {err}"));
+            } else if let Some(session) = self.preview.as_ref() {
+                session.note_compiling();
             }
             match super::util::open_in_browser(&url) {
                 Ok(()) => self.push_toast(ToastLevel::Success, format!("Preview {url}")),
@@ -293,6 +295,9 @@ impl App {
                     lines.push(line);
                 }
             }
+            if !lines.is_empty() {
+                session.note_failed();
+            }
         }
         if lines.is_empty() {
             return false;
@@ -337,16 +342,23 @@ impl App {
         } else {
             (root.join("template.mjml"), EmitMode::Export)
         };
-        if let Err(err) = write_mjml(&template, &mjml_path, mode) {
-            self.push_toast(
-                ToastLevel::Error,
-                format!("Failed to write {}: {err}", mjml_path.display()),
-            );
-        }
+        let wrote = match write_mjml(&template, &mjml_path, mode) {
+            Ok(()) => true,
+            Err(err) => {
+                self.push_toast(
+                    ToastLevel::Error,
+                    format!("Failed to write {}: {err}", mjml_path.display()),
+                );
+                false
+            }
+        };
         if let Some(session) = self.preview.as_ref() {
             if let Ok(mut meta) = session.meta.lock() {
                 meta.subject = template.subject.clone();
                 meta.preheader = template.preheader.clone();
+            }
+            if wrote {
+                session.note_compiling();
             }
         }
     }
