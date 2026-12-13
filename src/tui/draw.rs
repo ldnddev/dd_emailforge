@@ -632,12 +632,12 @@ fn blueprint_cell_style(
     };
     let bg = hit.and_then(|h| h.bg).unwrap_or(theme.body_background);
     let content_fg = hit.and_then(|h| h.fg).unwrap_or(theme.text_primary);
-    let fg = if selected_here {
-        theme.text_active_focus
-    } else {
-        readable_fg(content_fg, bg)
-    };
-    Style::default().fg(fg).bg(bg)
+    let fg = readable_fg(content_fg, bg);
+    let mut style = Style::default().fg(fg).bg(bg);
+    if selected_here {
+        style = style.add_modifier(Modifier::UNDERLINED);
+    }
+    style
 }
 
 fn style_blueprint_line<'a>(

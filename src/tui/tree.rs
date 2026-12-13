@@ -146,7 +146,7 @@ fn push_body_node(
             let expanded = expandable && !collapsed.contains(&id);
             rows.push(row(
                 id.clone(),
-                format!("{number}. mj-hero"),
+                numbered_kind(number, "mj-hero", None),
                 ancestors_last,
                 is_last,
                 expandable,
@@ -157,46 +157,53 @@ fn push_body_node(
                 push_hero_children(rows, h, &path, &next, collapsed);
             }
         }
-        BodyNode::EmailHeader(_) => {
+        BodyNode::EmailHeader(h) => {
             rows.push(row(
                 id,
-                format!("{number}. email-header"),
+                numbered_kind(number, "email-header", clip_excerpt(&h.logo_alt).as_deref()),
                 ancestors_last,
                 is_last,
                 false,
             ));
         }
-        BodyNode::EmailHero(_) => {
+        BodyNode::EmailHero(h) => {
+            let excerpt = clip_excerpt(&h.heading).or_else(|| clip_excerpt(&h.subheading));
             rows.push(row(
                 id,
-                format!("{number}. email-hero"),
+                numbered_kind(number, "email-hero", excerpt.as_deref()),
                 ancestors_last,
                 is_last,
                 false,
             ));
         }
-        BodyNode::EmailCta(_) => {
+        BodyNode::EmailCta(c) => {
+            let excerpt = clip_excerpt(&c.button_label).or_else(|| clip_excerpt(&c.heading));
             rows.push(row(
                 id,
-                format!("{number}. email-cta"),
+                numbered_kind(number, "email-cta", excerpt.as_deref()),
                 ancestors_last,
                 is_last,
                 false,
             ));
         }
-        BodyNode::EmailArticle(_) => {
+        BodyNode::EmailArticle(a) => {
+            let excerpt = clip_excerpt(&a.title).or_else(|| clip_excerpt(&a.copy));
             rows.push(row(
                 id,
-                format!("{number}. email-article"),
+                numbered_kind(number, "email-article", excerpt.as_deref()),
                 ancestors_last,
                 is_last,
                 false,
             ));
         }
-        BodyNode::EmailFooter(_) => {
+        BodyNode::EmailFooter(f) => {
             rows.push(row(
                 id,
-                format!("{number}. email-footer"),
+                numbered_kind(
+                    number,
+                    "email-footer",
+                    clip_excerpt(&f.company_name).as_deref(),
+                ),
                 ancestors_last,
                 is_last,
                 false,
@@ -349,12 +356,12 @@ fn push_navbar(
         let mut next = ancestors_last.to_vec();
         next.push(is_last);
         let count = n.links.len();
-        for (i, _) in n.links.iter().enumerate() {
+        for (i, link) in n.links.iter().enumerate() {
             let mut p = path.clone();
             p.push(Step::NavbarLink(i));
             rows.push(row(
                 TreeId::Path(p),
-                "mj-navbar-link".into(),
+                kind_with_excerpt("mj-navbar-link", clip_excerpt(&link.content)),
                 &next,
                 i + 1 == count,
                 false,
@@ -385,12 +392,12 @@ fn push_accordion(
         let mut next = ancestors_last.to_vec();
         next.push(is_last);
         let count = a.elements.len();
-        for (i, _) in a.elements.iter().enumerate() {
+        for (i, element) in a.elements.iter().enumerate() {
             let mut p = path.clone();
             p.push(Step::AccordionEl(i));
             rows.push(row(
                 TreeId::Path(p),
-                "mj-accordion-element".into(),
+                kind_with_excerpt("mj-accordion-element", clip_excerpt(&element.title)),
                 &next,
                 i + 1 == count,
                 false,
@@ -421,12 +428,13 @@ fn push_carousel(
         let mut next = ancestors_last.to_vec();
         next.push(is_last);
         let count = c.images.len();
-        for (i, _) in c.images.iter().enumerate() {
+        for (i, image) in c.images.iter().enumerate() {
             let mut p = path.clone();
             p.push(Step::CarouselImg(i));
+            let excerpt = clip_excerpt(&image.alt).or_else(|| clip_excerpt(&image.src));
             rows.push(row(
                 TreeId::Path(p),
-                "mj-carousel-image".into(),
+                kind_with_excerpt("mj-carousel-image", excerpt),
                 &next,
                 i + 1 == count,
                 false,
@@ -437,16 +445,42 @@ fn push_carousel(
 
 fn column_child_label(c: &ColumnChild) -> String {
     match c {
-        ColumnChild::MjText(_) => "mj-text".into(),
-        ColumnChild::MjButton(_) => "mj-button".into(),
-        ColumnChild::MjImage(_) => "mj-image".into(),
+        ColumnChild::MjText(t) => kind_with_excerpt("mj-text", clip_excerpt(&t.content)),
+        ColumnChild::MjButton(b) => kind_with_excerpt("mj-button", clip_excerpt(&b.content)),
+        ColumnChild::MjImage(i) => {
+            let excerpt =
+                clip_excerpt(&i.alt).or_else(|| i.title.as_deref().and_then(clip_excerpt));
+            kind_with_excerpt("mj-image", excerpt)
+        }
         ColumnChild::MjDivider(_) => "mj-divider".into(),
         ColumnChild::MjSpacer(_) => "mj-spacer".into(),
         ColumnChild::MjSocial(_) => "mj-social".into(),
-        ColumnChild::MjTable(_) => "mj-table".into(),
+        ColumnChild::MjTable(t) => kind_with_excerpt("mj-table", clip_excerpt(&t.content)),
         ColumnChild::MjNavbar(_) => "mj-navbar".into(),
         ColumnChild::MjAccordion(_) => "mj-accordion".into(),
         ColumnChild::MjCarousel(_) => "mj-carousel".into(),
+    }
+}
+
+const EXCERPT_CHARS: usize = 40;
+
+fn clip_excerpt(raw: &str) -> Option<String> {
+    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    if flat.chars().count() <= EXCERPT_CHARS {
+        return Some(flat);
+    }
+    let mut out: String = flat.chars().take(EXCERPT_CHARS - 1).collect();
+    out.push('…');
+    Some(out)
+}
+
+fn kind_with_excerpt(kind: &str, excerpt: Option<String>) -> String {
+    match excerpt {
+        Some(excerpt) => format!("{kind}  {excerpt}"),
+        None => kind.to_string(),
     }
 }
 
@@ -642,7 +676,7 @@ mod tests {
         assert!(labels.contains(&"1. email-header"));
         assert!(labels.contains(&"2. mj-section"));
         assert!(labels.contains(&"mj-column 100%"));
-        assert!(labels.contains(&"mj-text"));
+        assert!(labels.contains(&"mj-text  Hi"));
     }
 
     #[test]
@@ -680,5 +714,57 @@ mod tests {
         assert!(labels.contains(&"2. mj-wrapper  footer"), "{labels:?}");
         assert!(labels.contains(&"3. mj-section"), "{labels:?}");
         assert!(!labels.contains(&"3. mj-section  "), "{labels:?}");
+    }
+
+    #[test]
+    fn newsletter_articles_keep_the_type_and_a_title() {
+        let template = Template::starter(crate::starters::StarterKind::Newsletter, "Digest");
+        let rows = build_tree(Some(&template), &HashSet::new());
+        let labels: Vec<_> = rows.iter().map(|r| r.label.clone()).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("email-article") && l.contains("Story one")),
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("email-article") && l.contains("Story two")),
+            "{labels:?}"
+        );
+        let story = rows
+            .iter()
+            .find(|r| r.label.contains("Story one"))
+            .expect("story one");
+        let details = crate::tui::details::details_lines(Some(&template), Some(story), 80);
+        let joined = details.join("\n");
+        assert!(joined.contains("email-article"), "{joined}");
+        assert!(joined.contains("title:"), "{joined}");
+    }
+
+    #[test]
+    fn long_text_excerpt_stays_with_the_type() {
+        let mut t = Template::minimal();
+        t.body.nodes.push(BodyNode::MjSection(MjSection {
+            children: vec![SectionChild::MjColumn(MjColumn {
+                components: vec![ColumnChild::MjText(MjText {
+                    content: "one two three four five six seven eight nine ten eleven".into(),
+                    ..Default::default()
+                })],
+                ..Default::default()
+            })],
+            ..Default::default()
+        }));
+        let rows = build_tree(Some(&t), &HashSet::new());
+        let label = rows
+            .iter()
+            .find(|r| r.label.starts_with("mj-text"))
+            .expect("text row")
+            .label
+            .clone();
+        assert!(label.starts_with("mj-text  "), "{label}");
+        assert!(label.ends_with('…'), "{label}");
+        assert!(label.chars().count() < 60, "{label}");
     }
 }

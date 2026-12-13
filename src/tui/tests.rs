@@ -1487,7 +1487,11 @@ fn insert_navbar_on_column_and_link_under_navbar() {
         panic!("expected navbar");
     };
     assert_eq!(n.links.len(), 1);
-    assert!(app.tree_rows().iter().any(|r| r.label == "mj-navbar-link"));
+    assert!(
+        app.tree_rows()
+            .iter()
+            .any(|r| r.label.contains("mj-navbar-link") && r.label.contains("Link"))
+    );
 }
 
 #[test]
@@ -1798,12 +1802,128 @@ fn blueprint_paints_section_background_and_keeps_selection_chrome() {
         .expect("section hit");
     let buf = terminal.backend().buffer();
     let cell = &buf[(rect.x + 1, rect.y)];
-    assert_eq!(cell.bg, Color::Rgb(0xCC, 0, 0), "email fill should show");
+    let fill = Color::Rgb(0xCC, 0, 0);
+    let email_fg = Color::Rgb(0x1A, 0x1A, 0x1A);
+    assert_eq!(cell.bg, fill, "email fill should show");
     assert_eq!(
-        cell.fg, app.theme.text_active_focus,
-        "selection is chrome fg, not a fill"
+        cell.fg,
+        super::details::readable_fg(email_fg, fill),
+        "selection uses readable text on the email fill"
+    );
+    assert_ne!(cell.fg, app.theme.text_active_focus);
+    assert!(
+        cell.modifier.contains(ratatui::style::Modifier::UNDERLINED),
+        "selection keeps a marker when the text color is the email color"
     );
     assert_ne!(cell.bg, app.theme.selected_background);
+    let mjml = crate::emit::emit_mjml(
+        app.template.as_ref().unwrap(),
+        crate::emit::EmitMode::Export,
+    )
+    .expect("emit");
+    assert!(mjml.contains("#CC0000"), "{mjml}");
+}
+
+#[test]
+fn selected_blueprint_text_stays_readable_on_the_accent_fill() {
+    use crate::model::{BodyNode, MjSection};
+    use ratatui::style::{Color, Modifier};
+    let mut app = app_with_template();
+    let Color::Rgb(r, g, b) = app.theme.text_active_focus else {
+        panic!("accent is rgb");
+    };
+    let accent = format!("#{r:02X}{g:02X}{b:02X}");
+    let mut section = MjSection::default();
+    section.background_color = Some(accent.clone());
+    app.template.as_mut().unwrap().brand.text_color = accent.clone();
+    app.template.as_mut().unwrap().body.nodes = vec![BodyNode::MjSection(section)];
+    let section_row = app
+        .tree_rows()
+        .iter()
+        .position(|row| row.label.contains("mj-section"))
+        .expect("section row");
+    app.selected_row = section_row;
+    let backend = TestBackend::new(80, 24);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let (rect, _) = app
+        .details_hit_areas
+        .iter()
+        .rev()
+        .find(|(hit, id)| {
+            hit.width > 2
+                && matches!(
+                    id,
+                    super::tree::TreeId::Path(path) if path.as_slice() == [super::tree::Step::BodyNode(0)]
+                )
+        })
+        .cloned()
+        .expect("section hit");
+    let cell = &terminal.backend().buffer()[(rect.x + 1, rect.y)];
+    let accent_color = app.theme.text_active_focus;
+    assert_eq!(cell.bg, accent_color);
+    assert_eq!(
+        cell.fg,
+        super::details::readable_fg(accent_color, accent_color)
+    );
+    assert_ne!(cell.fg, accent_color);
+    assert!(cell.modifier.contains(Modifier::UNDERLINED));
+    let mjml = crate::emit::emit_mjml(
+        app.template.as_ref().unwrap(),
+        crate::emit::EmitMode::Export,
+    )
+    .expect("emit");
+    assert!(mjml.contains(&accent), "{mjml}");
+}
+
+#[test]
+fn paste_into_insert_picker_selects_the_first_kind() {
+    let mut app = app_with_template();
+    app.selected_row = 2;
+    send_key(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+    send_paste(&mut app, "hero");
+    match &app.modal {
+        Some(Modal::ComponentPicker { query, selected }) => {
+            assert_eq!(query, "hero");
+            let class = super::component_kind::classify(
+                app.template.as_ref(),
+                &app.selected_tree_id().unwrap_or(super::tree::TreeId::Body),
+            );
+            let rows = super::component_kind::picker_rows(class, query);
+            assert!(matches!(
+                rows.first(),
+                Some(super::component_kind::PickerRow::Header(_))
+            ));
+            assert!(
+                matches!(
+                    rows.get(*selected),
+                    Some(super::component_kind::PickerRow::Kind(_))
+                ),
+                "paste landed on {selected}, rows {rows:?}"
+            );
+        }
+        other => panic!("expected ComponentPicker, got {other:?}"),
+    }
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(
+        app.toasts
+            .iter()
+            .all(|toast| !toast.message.contains("No component selected")),
+        "{}",
+        app.toasts
+            .iter()
+            .map(|toast| toast.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    assert!(
+        matches!(
+            app.template.as_ref().unwrap().body.nodes.first(),
+            Some(crate::model::BodyNode::EmailHero(_))
+        ),
+        "{:?}",
+        app.template.as_ref().unwrap().body.nodes
+    );
 }
 
 #[test]

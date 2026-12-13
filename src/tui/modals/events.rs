@@ -90,6 +90,22 @@ impl App {
     }
 
     fn handle_modal_paste(&mut self, text: &str) -> Option<ModalResult> {
+        if matches!(self.modal, Some(Modal::ComponentPicker { .. })) {
+            let Some(Modal::ComponentPicker { mut query, .. }) = self.modal.take() else {
+                return Some(ModalResult::Continue);
+            };
+            query.push_str(&crate::tui::form_textarea::sanitize_paste(text, false));
+            let class = crate::tui::component_kind::classify(
+                self.template.as_ref(),
+                &self
+                    .selected_tree_id()
+                    .unwrap_or(crate::tui::tree::TreeId::Body),
+            );
+            let rows = crate::tui::component_kind::picker_rows(class, &query);
+            let selected = crate::tui::component_kind::first_kind_index(&rows);
+            self.modal = Some(Modal::ComponentPicker { query, selected });
+            return Some(ModalResult::Continue);
+        }
         match self.modal.as_mut() {
             Some(Modal::SavePrompt { path, cursor }) => {
                 insert_pasted_path(path, cursor, text);
@@ -104,11 +120,6 @@ impl App {
                 Some(ModalResult::Continue)
             }
             Some(Modal::FormEdit { .. }) => self.paste_into_form_edit(text),
-            Some(Modal::ComponentPicker { query, selected }) => {
-                query.push_str(&crate::tui::form_textarea::sanitize_paste(text, false));
-                *selected = 0;
-                Some(ModalResult::Continue)
-            }
             Some(Modal::ImagePicker { state }) => {
                 state
                     .filter
