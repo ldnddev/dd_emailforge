@@ -207,7 +207,7 @@ fn settings_sheet_leaves_the_body_visible() {
     let mut app = chrome_app();
     send_key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     let text = frame_text(&mut app);
-    assert!(text.contains("No template open."), "{text}");
+    assert!(text.contains("n New or o Open"), "{text}");
     assert!(text.contains("Settings"), "{text}");
     assert!(text.contains("Themes"), "{text}");
     assert!(text.contains("Help"), "{text}");
@@ -294,11 +294,13 @@ fn footer_hint_starts_with_f1_settings_and_ctrl_q() {
     for width in [40u16, 80, 160] {
         let hint = app.footer_hint(width);
         assert!(
-            hint.starts_with("F1:Settings") || hint.starts_with("F1: Settings"),
+            hint.starts_with("F1 Settings")
+                || hint.starts_with("F1:Settings")
+                || hint.starts_with("F1: Settings"),
             "width {width}: {hint}"
         );
         assert!(
-            hint.contains("^Q:Quit") || hint.contains("Ctrl+Q: Quit"),
+            hint.contains("^Q Quit") || hint.contains("^Q:Quit") || hint.contains("Ctrl+Q: Quit"),
             "width {width}: {hint}"
         );
         assert!(
@@ -320,10 +322,15 @@ fn footer_hint_starts_with_f1_settings_and_ctrl_q() {
 }
 
 #[test]
-fn footer_hint_wide_mentions_mouse() {
-    let app = app_with_template();
+fn footer_wide_includes_check_preview_and_export() {
+    let mut app = app_with_template();
+    app.selected_row = body_row(&app);
     let hint = app.footer_hint(180);
-    assert!(hint.contains("mouse"), "{hint}");
+    assert!(hint.contains("F3 Check"), "{hint}");
+    assert!(hint.contains("p Preview"), "{hint}");
+    assert!(hint.contains("⇧E Export"), "{hint}");
+    assert!(hint.contains("u Undo"), "{hint}");
+    assert!(!hint.contains("mouse"), "{hint}");
     assert!(hint.chars().count() <= 180, "{hint}");
 }
 
@@ -334,9 +341,12 @@ fn empty_shell_has_no_ghost_tree() {
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal.draw(|f| app.draw(f)).expect("draw");
     let text = buffer_text(&terminal);
-    assert!(text.contains("No template open."), "{text}");
-    assert!(text.contains("n  New"), "{text}");
-    assert!(text.contains("o  Open"), "{text}");
+    assert!(text.contains("n New or o Open"), "{text}");
+    assert!(
+        text.contains(crate::starters::StarterKind::Welcome.summary()),
+        "{text}"
+    );
+    assert!(!text.contains("No template open."), "{text}");
     assert!(!text.contains("[HEAD]"), "{text}");
     assert!(!text.contains("mj-head"), "{text}");
     assert!(text.contains("Details"), "{text}");
@@ -782,9 +792,11 @@ fn save_without_path_opens_prompt() {
 fn footer_marks_dirty() {
     let mut app = app_with_template();
     app.dirty = true;
+    app.selected_row = body_row(&app);
     let hint = app.footer_hint(80);
     assert!(hint.starts_with("*  "), "{hint}");
-    assert!(hint.contains("Enter: Edit"), "{hint}");
+    assert!(hint.contains("↵ Edit"), "{hint}");
+    assert!(hint.contains("⇧E Export"), "{hint}");
     assert!(hint.chars().count() <= 80, "{hint}");
 }
 
@@ -1675,66 +1687,139 @@ fn blueprint_paints_section_background_and_keeps_selection_chrome() {
 }
 
 #[test]
-fn footer_medium_mentions_insert() {
+fn footer_head_row_skips_add_move_and_delete() {
     let app = app_with_template();
-    let hint = app.footer_hint(80);
-    assert!(hint.contains("/: Insert"), "{hint}");
-    assert!(hint.contains("J/K: Move"), "{hint}");
-    assert!(hint.ends_with("Ctrl+Q: Quit"), "{hint}");
-    assert!(!hint.contains("u: Undo"), "{hint}");
-    assert!(hint.chars().count() <= 80, "{hint}");
+    let hint = app.footer_hint(160);
+    assert!(hint.contains("↵ Edit"), "{hint}");
+    assert!(!hint.contains("/ Add"), "{hint}");
+    assert!(!hint.contains("d Delete"), "{hint}");
+    assert!(!hint.contains("JK Move"), "{hint}");
+    assert!(hint.ends_with("^Q Quit"), "{hint}");
 }
 
 #[test]
 fn footer_empty_offers_new_and_open() {
     let app = chrome_app();
     let hint = app.footer_hint(80);
-    assert!(hint.contains("n: New"), "{hint}");
-    assert!(hint.contains("o: Open"), "{hint}");
-    assert!(!hint.contains("Enter"), "{hint}");
-    assert!(hint.ends_with("Ctrl+Q: Quit"), "{hint}");
+    assert!(hint.contains("n New"), "{hint}");
+    assert!(hint.contains("o Open"), "{hint}");
+    assert!(!hint.contains("↵ Edit"), "{hint}");
+    assert!(hint.ends_with("^Q Quit"), "{hint}");
+    assert!(hint.chars().count() <= 80, "{hint}");
+}
+
+fn body_row(app: &App) -> usize {
+    app.tree_rows()
+        .iter()
+        .position(|row| matches!(row.id, super::tree::TreeId::Body))
+        .expect("body row")
 }
 
 #[test]
 fn footer_drops_low_priority_keys_to_fit() {
-    let app = app_with_template();
-    for width in [40u16, 60, 80, 100, 120, 140, 160, 180] {
+    let mut app = app_with_template();
+    app.selected_row = body_row(&app);
+    for width in [40u16, 48, 60, 80, 100, 120, 140, 160, 180] {
         let hint = app.footer_hint(width);
         assert!(
             hint.chars().count() <= width as usize,
             "width {width}: {} ({hint})",
             hint.chars().count()
         );
-        assert!(
-            hint.starts_with("F1:Settings") || hint.starts_with("F1: Settings"),
-            "width {width}: {hint}"
-        );
+        assert!(hint.starts_with("F1 Settings"), "width {width}: {hint}");
         assert!(
             !hint.contains("F1:Help") && !hint.contains("F1: Help"),
             "{hint}"
         );
-        assert!(
-            hint.ends_with("^Q:Quit") || hint.ends_with("Ctrl+Q: Quit"),
-            "width {width}: {hint}"
-        );
+        assert!(hint.ends_with("^Q Quit"), "width {width}: {hint}");
     }
-    let at_100 = app.footer_hint(100);
-    assert!(at_100.contains("u: Undo"), "{at_100}");
-    assert!(!at_100.contains("F3"), "{at_100}");
-    assert!(!at_100.contains("Preview"), "{at_100}");
-    let at_110 = app.footer_hint(110);
-    assert!(at_110.contains("F3: Validate"), "{at_110}");
-    assert!(!at_110.contains("Preview"), "{at_110}");
+    let at_48 = app.footer_hint(48);
+    assert!(at_48.contains("↵ Edit"), "{at_48}");
+    assert!(at_48.contains("/ Add"), "{at_48}");
+    assert!(at_48.contains("s Save"), "{at_48}");
+    assert!(!at_48.contains("F3"), "{at_48}");
+    assert!(!at_48.contains("Preview"), "{at_48}");
+    assert!(!at_48.contains("Export"), "{at_48}");
+    let at_80 = app.footer_hint(80);
+    assert_eq!(
+        at_80,
+        "F1 Settings  ↵ Edit  / Add  s Save  F3 Check  p Preview  ⇧E Export  ^Q Quit"
+    );
     let at_120 = app.footer_hint(120);
-    assert!(at_120.contains("p: Preview"), "{at_120}");
-    assert!(!at_120.contains("Export"), "{at_120}");
+    assert!(at_120.contains("F3 Check"), "{at_120}");
+    assert!(at_120.contains("p Preview"), "{at_120}");
+    assert!(at_120.contains("⇧E Export"), "{at_120}");
+    assert!(at_120.contains("u Undo"), "{at_120}");
     let mut dirty = app_with_template();
+    dirty.selected_row = body_row(&dirty);
     dirty.dirty = true;
-    let dirty_100 = dirty.footer_hint(100);
-    assert!(dirty_100.starts_with("*  "), "{dirty_100}");
-    assert!(dirty_100.contains("u: Undo"), "{dirty_100}");
-    assert!(!dirty_100.contains("F3"), "{dirty_100}");
-    assert!(dirty_100.chars().count() <= 100, "{dirty_100}");
+    let dirty_80 = dirty.footer_hint(80);
+    assert!(dirty_80.starts_with("*  "), "{dirty_80}");
+    assert!(dirty_80.contains("⇧E Export"), "{dirty_80}");
+    assert!(!dirty_80.contains("u Undo"), "{dirty_80}");
+    assert!(dirty_80.chars().count() <= 80, "{dirty_80}");
+
+    let head = app_with_template();
+    assert!(
+        !head.footer_hint(80).contains("/ Add"),
+        "{}",
+        head.footer_hint(80)
+    );
+
+    let mut section = app_with_one_column();
+    let sec = section
+        .tree_rows()
+        .iter()
+        .position(|row| row.label.contains("mj-section"))
+        .expect("section");
+    section.selected_row = sec;
+    let wide = section.footer_hint(180);
+    assert!(wide.contains("d Delete"), "{wide}");
+    assert!(wide.contains("y Duplicate"), "{wide}");
+    assert!(wide.contains("JK Move"), "{wide}");
+    let col = section
+        .tree_rows()
+        .iter()
+        .position(|row| row.label.contains("mj-column"))
+        .expect("column");
+    section.selected_row = col;
+    let column = section.footer_hint(180);
+    assert!(!column.contains("d Delete"), "{column}");
+    assert!(column.contains("y Duplicate"), "{column}");
+}
+
+#[test]
+fn new_dialog_keeps_create_on_its_own_row() {
+    let summary = crate::starters::StarterKind::Welcome.summary();
+    for (width, height) in [(80u16, 24u16), (48, 24)] {
+        let mut app = chrome_app();
+        app.modal = Some(Modal::NewPrompt {
+            path: "projects/spring-sale-with-a-very-long-folder-name/welcome-campaign".into(),
+            starter: crate::starters::StarterKind::Welcome,
+        });
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|f| app.draw(f)).expect("draw");
+        let text = buffer_text(&terminal);
+        assert!(
+            text.contains("Enter: create"),
+            "{width}x{height} clipped the action row:\n{text}"
+        );
+        assert!(text.contains("welcome"), "{text}");
+        assert!(text.contains(summary), "{width}x{height}:\n{text}");
+    }
+}
+
+#[test]
+fn quit_dialog_keeps_save_and_quit_at_48_columns() {
+    let mut app = app_with_template();
+    app.modal = Some(Modal::QuitPrompt);
+    let backend = TestBackend::new(48, 24);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|f| app.draw(f)).expect("draw");
+    let text = buffer_text(&terminal);
+    assert!(text.contains("s Save and quit"), "{text}");
+    assert!(text.contains("Esc Keep editing"), "{text}");
 }
 
 fn app_with_mj_text_form() -> App {

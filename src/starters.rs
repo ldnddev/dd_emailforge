@@ -36,6 +36,16 @@ impl StarterKind {
         }
     }
 
+    /// One line for the New dialog and the empty screen.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Welcome => "A hero, two notes, and a call to action.",
+            Self::Newsletter => "A digest with two stories.",
+            Self::Promo => "A sale, a shop button, and one item.",
+            Self::Transactional => "An order receipt and a view-order button.",
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Welcome => Self::Newsletter,

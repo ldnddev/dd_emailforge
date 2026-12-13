@@ -103,9 +103,6 @@ pub fn run_tui(path: Option<PathBuf>) -> anyhow::Result<()> {
     if let Some(msg) = load_warning {
         app.push_toast(ToastLevel::Warning, msg);
     }
-    if app.template.is_none() && load_error.is_none() {
-        app.push_toast(ToastLevel::Info, EMPTY_TEMPLATE_HINT);
-    }
     if let Some(msg) = load_error {
         app.modal = Some(Modal::LoadError { message: msg });
     }
@@ -461,50 +458,57 @@ impl App {
     }
 
     pub(super) fn footer_hint(&self, width: u16) -> String {
-        let wide = width >= 80;
         if self.modal.is_some() || self.show_theme {
-            return if wide {
+            return if width >= 80 {
                 "F1: Settings  Esc: Close  Ctrl+Q: Quit".to_string()
             } else {
                 "F1:Settings  Esc:Close  ^Q:Quit".to_string()
             };
         }
+        if self.template.is_none() {
+            return fit_footer(width, false, "F1 Settings", &["n New", "o Open"], "^Q Quit");
+        }
 
-        let (head, middle, tail): (&str, &[&str], &str) = if self.template.is_none() {
-            if wide {
-                ("F1: Settings", &["n: New", "o: Open"], "Ctrl+Q: Quit")
-            } else {
-                ("F1:Settings", &["n:New", "o:Open"], "^Q:Quit")
+        let id = self.selected_tree_id();
+        let can_edit = id.as_ref().is_some_and(|id| {
+            self.template
+                .as_ref()
+                .is_some_and(|template| cursor::form_for(template, id).is_some())
+        });
+        let can_add = id.as_ref().is_some_and(|id| {
+            let class = component_kind::classify(self.template.as_ref(), id);
+            component_kind::picker_rows(class, "")
+                .iter()
+                .any(|row| matches!(row, component_kind::PickerRow::Kind(_)))
+        });
+        let (can_delete, can_rearrange) = match id.as_ref() {
+            Some(tree::TreeId::Path(path)) => {
+                (!edits::is_last_column(self.template.as_ref(), path), true)
             }
-        } else if wide {
-            (
-                "F1: Settings",
-                &[
-                    "Enter: Edit",
-                    "/: Insert",
-                    "d: Delete",
-                    "y: Dup",
-                    "J/K: Move",
-                    "u: Undo",
-                    "F3: Validate",
-                    "p: Preview",
-                    "Shift+E: Export",
-                    "s: Save",
-                    "(mouse: click/scroll)",
-                ],
-                "Ctrl+Q: Quit",
-            )
-        } else {
-            (
-                "F1:Settings",
-                &[
-                    "Ent:Edit", "/:Ins", "d:Del", "y:Dup", "JK:Move", "u:Undo", "F3:Val", "p:Prev",
-                    "S+E:Exp", "s:Save", "(mouse)",
-                ],
-                "^Q:Quit",
-            )
+            _ => (false, false),
         };
-        fit_footer(width, self.dirty, head, middle, tail)
+
+        // Lowest priority last, so fit_footer drops Delete, Move, and Undo first.
+        let mut middle = Vec::new();
+        if can_edit {
+            middle.push("↵ Edit");
+        }
+        if can_add {
+            middle.push("/ Add");
+        }
+        middle.push("s Save");
+        middle.push("F3 Check");
+        middle.push("p Preview");
+        middle.push("⇧E Export");
+        if can_delete {
+            middle.push("d Delete");
+        }
+        if can_rearrange {
+            middle.push("y Duplicate");
+            middle.push("JK Move");
+        }
+        middle.push("u Undo");
+        fit_footer(width, self.dirty, "F1 Settings", &middle, "^Q Quit")
     }
 
     pub(super) fn mark_dirty_if_changed(&mut self) {

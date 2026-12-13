@@ -39,12 +39,12 @@ pub fn details_view(
     width: usize,
 ) -> (Vec<String>, Vec<DetailHit>) {
     let Some(t) = template else {
+        let starter = crate::starters::StarterKind::Welcome;
         return (
             vec![
-                "No template open.".into(),
+                format!("Starter: {}", starter.as_str()),
                 String::new(),
-                "n  New starter".into(),
-                "o  Open template.json or a folder".into(),
+                starter.summary().to_string(),
             ],
             Vec::new(),
         );

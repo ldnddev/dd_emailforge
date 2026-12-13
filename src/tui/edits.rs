@@ -460,7 +460,7 @@ fn delete_current_column(t: &mut Template, owner: &ColOwner) -> bool {
     }
 }
 
-fn is_last_column(template: Option<&Template>, path: &[Step]) -> bool {
+pub(in crate::tui) fn is_last_column(template: Option<&Template>, path: &[Step]) -> bool {
     let id = TreeId::Path(path.to_vec());
     let Some(owner) = enclosing_columns(template, &id) else {
         return false;

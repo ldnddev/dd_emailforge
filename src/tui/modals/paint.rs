@@ -1,6 +1,19 @@
 use super::super::util::fit_segments;
 use super::super::*;
 
+/// Leave a one-cell margin on a normal terminal. A 48-column terminal uses
+/// the full width so the action row still fits.
+fn message_modal_rect(area: Rect) -> Rect {
+    let margin_x = u16::from(area.width >= 80);
+    let margin_y = u16::from(area.height >= 16);
+    Rect {
+        x: area.x.saturating_add(margin_x),
+        y: area.y.saturating_add(margin_y),
+        width: area.width.saturating_sub(margin_x.saturating_mul(2)),
+        height: area.height.saturating_sub(margin_y.saturating_mul(2)),
+    }
+}
+
 impl App {
     pub(in crate::tui) fn render_modal(&self, frame: &mut ratatui::Frame) {
         let Some(modal) = &self.modal else {
@@ -8,14 +21,14 @@ impl App {
         };
         match modal {
             Modal::LoadError { message } => {
-                self.render_message_modal(frame, " Error ", message, "Enter / Esc: dismiss");
+                self.render_message_modal(frame, " Error ", message, &["Enter / Esc: dismiss"]);
             }
             Modal::SavePrompt { path } => {
                 self.render_message_modal(
                     frame,
                     " Save template ",
                     &format!("Save file path:\n{path}"),
-                    "Enter or Ctrl+S: save  |  Esc: cancel",
+                    &["Enter or Ctrl+S: save", "Esc: cancel"],
                 );
             }
             Modal::OpenPrompt { path } => {
@@ -23,7 +36,7 @@ impl App {
                     frame,
                     " Open template ",
                     &format!("Path to template.json or folder:\n{path}"),
-                    "Enter: open  |  Esc: cancel",
+                    &["Enter: open", "Esc: cancel"],
                 );
             }
             Modal::NewPrompt { path, starter } => {
@@ -31,10 +44,11 @@ impl App {
                     frame,
                     " New template ",
                     &format!(
-                        "Folder:\n{path}\n\nStarter: {}\nTab: cycle starter",
-                        starter.as_str()
+                        "Folder:\n{path}\n\nStarter: {}\n{}",
+                        starter.as_str(),
+                        starter.summary()
                     ),
-                    "Enter: create  |  Esc: cancel",
+                    &["Tab: starter", "Enter: create", "Esc: cancel"],
                 );
             }
             Modal::QuitPrompt => {
@@ -44,7 +58,7 @@ impl App {
                     "This template has unsaved edits.\n\
                      Save and quit writes template.json.\n\
                      Discard leaves the file unchanged.",
-                    "s Save and quit   d Discard   Esc Keep editing",
+                    &["s Save and quit", "d Discard", "Esc Keep editing"],
                 );
             }
             Modal::SaveConflict => {
@@ -55,15 +69,20 @@ impl App {
                      Reload discards these edits and loads the file.\n\
                      Save a copy writes them beside the original.\n\
                      Overwrite replaces the file.",
-                    "r Reload   c Save a copy   o Overwrite   Esc Keep editing",
+                    &[
+                        "r Reload",
+                        "c Save a copy",
+                        "o Overwrite",
+                        "Esc Keep editing",
+                    ],
                 );
             }
             Modal::ConfirmPrompt { message, .. } => {
                 self.render_message_modal(
                     frame,
                     " Confirm ",
-                    &format!("{message}\n\ny = confirm, n / Esc = cancel"),
-                    "",
+                    message,
+                    &["y = confirm", "n / Esc = cancel"],
                 );
             }
             Modal::ValidationErrors {
@@ -74,7 +93,12 @@ impl App {
             }
             Modal::MjmlMissing { root, searched } => {
                 let msg = crate::mjml::not_found_message(root, searched);
-                self.render_message_modal(frame, " MJML not found ", &msg, "Enter / Esc: dismiss");
+                self.render_message_modal(
+                    frame,
+                    " MJML not found ",
+                    &msg,
+                    &["Enter / Esc: dismiss"],
+                );
             }
             Modal::MjmlCompileError { stderr, scroll } => {
                 self.render_compile_error_modal(frame, stderr, *scroll);
@@ -101,9 +125,9 @@ impl App {
         frame: &mut ratatui::Frame,
         title: &str,
         body: &str,
-        footer: &str,
+        actions: &[&str],
     ) {
-        let area = centered_rect(70, 35, frame.area());
+        let area = message_modal_rect(frame.area());
         frame.render_widget(Clear, area);
         let block = Block::default()
             .title(title.to_string())
@@ -117,21 +141,41 @@ impl App {
             );
         frame.render_widget(block.clone(), area);
         let inner = block.inner(area);
-        let content = if footer.is_empty() {
-            body.to_string()
-        } else {
-            format!("{body}\n\n{footer}")
-        };
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let body_style = Style::default()
+            .fg(self.theme.modal_text)
+            .bg(self.theme.modal_background);
+        let action_style = Style::default()
+            .fg(self.theme.modal_labels)
+            .bg(self.theme.modal_background);
+        if actions.is_empty() || inner.height < 2 {
+            let text = if actions.is_empty() {
+                body.to_string()
+            } else {
+                fit_segments(inner.width as usize, &[], actions, "  ")
+            };
+            frame.render_widget(
+                Paragraph::new(text)
+                    .style(body_style)
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+            return;
+        }
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(inner);
         frame.render_widget(
-            Paragraph::new(content)
-                .style(
-                    Style::default()
-                        .fg(self.theme.modal_text)
-                        .bg(self.theme.modal_background),
-                )
+            Paragraph::new(body)
+                .style(body_style)
                 .wrap(Wrap { trim: false }),
-            inner,
+            split[0],
         );
+        let line = fit_segments(split[1].width as usize, &[], actions, "  ");
+        frame.render_widget(Paragraph::new(line).style(action_style), split[1]);
     }
 
     fn render_validation_errors_modal(

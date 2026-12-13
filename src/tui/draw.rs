@@ -131,10 +131,12 @@ impl App {
                 .bg(self.theme.body_background);
             frame.render_widget(
                 Paragraph::new(vec![
-                    Line::from(Span::styled("No template open.", muted)),
+                    Line::from(Span::styled("n New or o Open", key)),
                     Line::from(""),
-                    Line::from(Span::styled("n  New", key)),
-                    Line::from(Span::styled("o  Open", key)),
+                    Line::from(Span::styled(
+                        crate::starters::StarterKind::Welcome.summary(),
+                        muted,
+                    )),
                 ])
                 .style(
                     Style::default()
