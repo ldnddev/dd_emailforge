@@ -119,6 +119,8 @@ ask_choice() {
             printf '%s which program?\n' "$verb"
             printf '%s\n' "  1) terminal (dd_emailforge)"
             printf '%s\n' "  2) desktop window (dd_emailforge-gui)"
+            printf '%s\n' "     An outline and validation tool: Welcome template, open, navigate, validate, save."
+            printf '%s\n' "     No component editing, preview, or export. Those stay in the terminal editor."
             printf '%s\n' "  3) both"
             printf 'Choice [%s]: ' "$default"
         } >/dev/tty 2>/dev/null || return 1
@@ -195,7 +197,10 @@ Override defaults via env vars:
 
 On Linux, install writes a desktop launcher for each binary it installs
 and copies the app icon into the user hicolor theme. Both launchers use
-Icon=dd_emailforge. The window needs Vulkan and Wayland or X11. Pass the same
+Icon=dd_emailforge. The window needs Vulkan and Wayland or X11. The desktop
+window is an outline and validation tool: it creates a Welcome template,
+opens, navigates, validates, and saves. Component editing, preview, and
+export stay in the terminal editor. Pass the same
 PREFIX, BIN_DIR, and XDG_DATA_HOME to uninstall that you used to install.
 Uninstall removes the chosen binary and the launcher. When no launcher
 remains, it also removes the four icon files. It leaves
@@ -555,7 +560,7 @@ install_launchers() {
             "$dir/${GUI_NAME}.desktop" \
             "$BIN_DIR/$GUI_NAME" \
             "dd_emailforge GUI" \
-            "Edit MJML email templates in a window" \
+            "Outline and validate an email template" \
             "false" \
             "true" \
             "$GUI_WMCLASS"

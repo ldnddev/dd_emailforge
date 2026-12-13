@@ -264,3 +264,164 @@ fn save_refuses_to_replace_a_newer_template_json(cx: &mut TestAppContext) {
         assert_eq!(shell.template_name().as_deref(), Some("from-disk"));
     });
 }
+
+#[gpui::test]
+fn window_describes_itself_and_failed_open_keeps_the_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let readme =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")).unwrap();
+    let install =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh")).unwrap();
+    assert!(readme.contains("outline and validation tool"), "{readme}");
+    assert!(readme.contains("Open in terminal editor"), "{readme}");
+    assert!(
+        install.contains("An outline and validation tool"),
+        "{install}"
+    );
+    assert!(
+        install.contains("Outline and validate an email template"),
+        "{install}"
+    );
+
+    let empty = mount(cx, opts(dir.path(), None));
+    empty.update(cx, |shell, _| {
+        let text = shell.visible_text();
+        assert!(text.contains("outline and validation tool"), "{text}");
+        assert!(text.contains("no template is open"), "{text}");
+        assert!(
+            text.contains("Component editing, preview, and export stay in the terminal editor."),
+            "{text}"
+        );
+        shell.force_editor(Some(dir.path().join("dd_emailforge")));
+        assert!(
+            !text.contains("Open in terminal editor"),
+            "no file is open:\n{text}"
+        );
+    });
+
+    let json = starters::init_template_dir(dir.path(), StarterKind::Welcome).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(json.clone())));
+    shell.update(cx, |shell, _| {
+        let text = shell.visible_text();
+        assert!(text.contains("outlines and validates"), "{text}");
+        shell.force_editor(None);
+        assert!(!shell.visible_text().contains("Open in terminal editor"));
+        shell.force_editor(Some(dir.path().join("dd_emailforge")));
+        let text = shell.visible_text();
+        assert!(text.contains("Open in terminal editor"), "{text}");
+        assert!(text.contains("Ctrl+Q: Quit"), "{text}");
+        shell.handle_key("f1");
+        assert!(
+            shell
+                .visible_text()
+                .contains("F1: Settings  Esc: Close  Ctrl+Q: Quit")
+        );
+        shell.handle_key("tab");
+        shell.handle_key("tab");
+        assert!(
+            shell
+                .visible_text()
+                .contains("Open in terminal editor · button · dd_emailforge"),
+            "{}",
+            shell.visible_text()
+        );
+        shell.handle_key("escape");
+
+        let last = shell.outline_len() - 1;
+        shell.click_row(last);
+        assert_eq!(shell.outline_row_index(), last);
+        assert_eq!(shell.scroll_target(), shell.row_scroll_index(last));
+        let marked = shell.visible_text();
+        assert!(
+            marked.lines().any(|line| line.starts_with("> ")),
+            "{marked}"
+        );
+        shell.click_row(0);
+        shell.handle_key("down");
+        assert_eq!(shell.outline_row_index(), 1);
+        assert_eq!(shell.scroll_target(), shell.row_scroll_index(1));
+
+        let broken = dir.path().join("broken.json");
+        std::fs::write(&broken, "{").unwrap();
+        let row = shell.outline_row_index();
+        let target = shell.scroll_target();
+        let name = shell.template_name();
+        shell.open_path(&broken);
+        assert_eq!(shell.outline_row_index(), row);
+        assert_eq!(shell.scroll_target(), target);
+        assert_eq!(shell.template_name(), name);
+        assert!(
+            shell.visible_text().contains("HEAD"),
+            "{}",
+            shell.visible_text()
+        );
+        assert!(
+            shell
+                .toast_messages()
+                .iter()
+                .any(|message| !message.is_empty())
+        );
+        shell.advance_toasts(std::time::Duration::from_secs(6));
+        assert!(!shell.toast_messages().is_empty());
+        shell.handle_key("escape");
+        assert!(shell.toast_messages().is_empty());
+
+        shell.open_terminal_editor_now();
+        assert_eq!(shell.launched_template().as_ref(), Some(&json));
+    });
+}
+
+#[gpui::test]
+fn success_toasts_expire_and_the_first_issue_scrolls_into_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let json = starters::init_template_dir(dir.path(), StarterKind::Transactional).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(json.clone())));
+    shell.update(cx, |shell, _| {
+        shell.handle_key("f3");
+        assert!(
+            shell
+                .toast_messages()
+                .iter()
+                .any(|message| message.contains("Validation: no errors")),
+            "{:?}",
+            shell.toast_messages()
+        );
+        shell.advance_toasts(std::time::Duration::from_secs(6));
+        assert!(
+            !shell
+                .toast_messages()
+                .iter()
+                .any(|message| message.contains("Validation: no errors")),
+            "{:?}",
+            shell.toast_messages()
+        );
+        assert!(shell.visible_text().contains("Validation: no errors"));
+    });
+
+    let mut template = dd_emailforge::storage::load_template(&json).unwrap();
+    template.name.clear();
+    dd_emailforge::storage::save_template(&json, &template).unwrap();
+    let shell = mount(cx, opts(dir.path(), Some(json)));
+    shell.update(cx, |shell, _| {
+        shell.click_row(0);
+        shell.handle_key("f3");
+        let text = shell.visible_text();
+        assert!(
+            shell
+                .toast_messages()
+                .iter()
+                .any(|message| message.contains("Validation:")),
+            "{text}"
+        );
+        assert!(shell.scroll_target() > shell.outline_len());
+        shell.advance_toasts(std::time::Duration::from_secs(6));
+        assert!(
+            shell
+                .toast_messages()
+                .iter()
+                .any(|message| message.contains("error")),
+            "an error toast stays: {:?}",
+            shell.toast_messages()
+        );
+    });
+}

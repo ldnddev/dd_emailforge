@@ -46,6 +46,12 @@ pub fn rows() -> &'static [Shortcut] {
             tui: "S",
         },
         Shortcut {
+            section: "Global",
+            action: "Open in terminal editor",
+            gui: "button",
+            tui: "dd_emailforge",
+        },
+        Shortcut {
             section: "Settings",
             action: "Close settings",
             gui: "Esc",

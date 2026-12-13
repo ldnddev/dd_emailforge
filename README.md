@@ -24,6 +24,10 @@ From a clone (builds with cargo):
 
 Honors `PREFIX`, `BIN_DIR`, `CONFIG_DIR`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`. MJML 5 needs **Node 20+**. `init` pins `mjml ^5.4.0` in `package.json` but does not run `npm install`. Skip that step if `mjml` is already on your PATH.
 
+## Desktop window
+
+`dd_emailforge-gui` is an outline and validation tool. It can create a Welcome template, open a folder, move through the outline, validate, and save. It does not edit components, preview, or export. When `dd_emailforge` is on `PATH`, the window offers **Open in terminal editor** for the current file. `./install.sh` asks for the terminal, the window, or both. `--gui` installs the window only.
+
 ## Quick start
 
 ```bash

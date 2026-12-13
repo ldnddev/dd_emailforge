@@ -1,6 +1,7 @@
 //! Editor window: template outline, validation, and the Settings sheet.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use dd_emailforge::model::Template;
 use dd_emailforge::starters::StarterKind;
@@ -18,6 +19,10 @@ use crate::theme_load::{self, Chrome};
 
 const PAGES: [&str; 3] = ["Themes", "Window", "Help"];
 const THEME_FILE: &str = "dd_emailforge_theme.yml";
+const TOAST_TTL: Duration = Duration::from_secs(5);
+const WINDOW_ROLE: &str = "This window is an outline and validation tool.";
+const WINDOW_LIMIT: &str = "Component editing, preview, and export stay in the terminal editor.";
+const WINDOW_OPEN: &str = "This window outlines and validates. Component editing, preview, and export stay in the terminal editor.";
 
 pub struct ShellOptions {
     pub path: Option<PathBuf>,
@@ -54,6 +59,19 @@ enum Pending {
     Open,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Success,
+    Error,
+}
+
+#[derive(Clone)]
+struct Toast {
+    message: String,
+    kind: ToastKind,
+    created: Instant,
+}
+
 struct Sheet {
     picker: ThemePicker,
     editor: Option<ThemeEditor>,
@@ -87,11 +105,18 @@ pub struct Shell {
     settings_query: String,
     settings_query_on: bool,
     settings_scroll: ScrollHandle,
+    outline_scroll: ScrollHandle,
+    outline_scroll_target: usize,
     confirm: Option<ConfirmKind>,
     confirm_detail: String,
     suggested_init: Option<PathBuf>,
     pending: Pending,
-    toasts: Vec<String>,
+    toasts: Vec<Toast>,
+    toast_timer_armed: bool,
+    toast_timer_needed: bool,
+    /// `None` looks up `dd_emailforge` on PATH. `Some` is a test override.
+    editor_override: Option<Option<PathBuf>>,
+    launched_editor: Option<PathBuf>,
     pub quit: bool,
 }
 
@@ -122,15 +147,21 @@ impl Shell {
             settings_query: String::new(),
             settings_query_on: false,
             settings_scroll: ScrollHandle::new(),
+            outline_scroll: ScrollHandle::new(),
+            outline_scroll_target: 0,
             confirm: None,
             confirm_detail: String::new(),
             suggested_init: None,
             pending: Pending::None,
             toasts: Vec::new(),
+            toast_timer_armed: false,
+            toast_timer_needed: false,
+            editor_override: None,
+            launched_editor: None,
             quit: false,
         };
         if let Some(warning) = loaded.warning {
-            shell.toast(warning);
+            shell.toast_err(warning);
         }
         if let Some(path) = options.path {
             shell.load_path(&path);
@@ -158,6 +189,10 @@ impl Shell {
         }
         if is_settings_toggle(&key) {
             self.open_sheet();
+            return;
+        }
+        if key == "escape" {
+            self.dismiss_errors();
             return;
         }
         match key.as_str() {
@@ -217,13 +252,16 @@ impl Shell {
             lines.push(self.confirm_text());
         }
         if self.template.is_none() {
+            lines.push(WINDOW_ROLE.to_string());
             lines.push("no template is open".to_string());
             lines.push("n creates a starter".to_string());
             lines.push("o opens a folder".to_string());
+            lines.push(WINDOW_LIMIT.to_string());
         } else {
             if let Some(path) = &self.path {
                 lines.push(path.display().to_string());
             }
+            lines.push(WINDOW_OPEN.to_string());
             for (index, row) in self.outline().iter().enumerate() {
                 let mark = if index == self.outline_row { ">" } else { " " };
                 lines.push(format!("{mark} {row}"));
@@ -238,7 +276,10 @@ impl Shell {
             }
         }
         for toast in &self.toasts {
-            lines.push(toast.clone());
+            lines.push(toast.message.clone());
+            if toast.kind == ToastKind::Error {
+                lines.push("Dismiss".to_string());
+            }
         }
         if self.sheet.is_some() {
             lines.push("settings-panel:right:70".to_string());
@@ -328,6 +369,8 @@ impl Shell {
     fn footer_text(&self) -> String {
         if self.sheet.is_some() || self.confirm.is_some() {
             "F1: Settings  Esc: Close  Ctrl+Q: Quit".to_string()
+        } else if self.editor_bin().is_some() && self.path.is_some() {
+            "F1: Settings  Open in terminal editor  Ctrl+Q: Quit".to_string()
         } else {
             "F1: Settings  Ctrl+Q: Quit".to_string()
         }
@@ -337,21 +380,40 @@ impl Shell {
         self.settings.density.row_px()
     }
 
-    fn toast(&mut self, message: String) {
-        self.toasts.push(message);
+    fn toast_ok(&mut self, message: impl Into<String>) {
+        self.push_toast(message.into(), ToastKind::Success);
+        self.toast_timer_needed = true;
+    }
+
+    fn toast_err(&mut self, message: impl Into<String>) {
+        self.push_toast(message.into(), ToastKind::Error);
+    }
+
+    fn push_toast(&mut self, message: String, kind: ToastKind) {
+        self.toasts.push(Toast {
+            message,
+            kind,
+            created: Instant::now(),
+        });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+    }
+
+    fn expire_due(&mut self, now: Instant) {
+        self.toasts
+            .retain(|toast| toast.kind != ToastKind::Success || toast.created + TOAST_TTL > now);
+    }
+
+    fn dismiss_errors(&mut self) {
+        self.toasts.retain(|toast| toast.kind != ToastKind::Error);
     }
 
     fn load_path(&mut self, path: &Path) {
         let json = match dd_emailforge::storage::resolve_template_path(path) {
             Ok(json) => json,
             Err(err) => {
-                self.toast(format!("{err:#}"));
-                self.template = None;
-                self.path = None;
-                self.loaded_json.clear();
+                self.toast_err(format!("{err:#}"));
                 return;
             }
         };
@@ -361,19 +423,14 @@ impl Shell {
                 self.disk_stamp = dd_emailforge::storage::read_stamp(&json).ok().flatten();
                 self.template = Some(template);
                 self.path = Some(json.clone());
-                self.outline_row = 0;
                 self.validation.clear();
                 self.validated = false;
+                self.select_outline(0);
                 if self.quit_runtime {
                     dd_emailforge::storage::remember_last_template(&json);
                 }
             }
-            Err(err) => {
-                self.toast(err.to_string());
-                self.template = None;
-                self.path = None;
-                self.loaded_json.clear();
-            }
+            Err(err) => self.toast_err(err.to_string()),
         }
     }
 
@@ -480,7 +537,7 @@ impl Shell {
                     );
                     self.confirm = Some(ConfirmKind::InitSuggested);
                 } else {
-                    self.toast(format!("{err:#}"));
+                    self.toast_err(format!("{err:#}"));
                 }
             }
         }
@@ -493,25 +550,25 @@ impl Shell {
 
     fn save_template(&mut self) {
         let Some(template) = self.template.clone() else {
-            self.toast("No template open. n creates a starter and o opens a folder.".into());
+            self.toast_ok("No template open. n creates a starter and o opens a folder.");
             return;
         };
         let Some(path) = self.path.clone() else {
-            self.toast("No path to save.".into());
+            self.toast_ok("No path to save.");
             return;
         };
         match dd_emailforge::storage::save_template_if_stamp(&path, &template, self.disk_stamp) {
             Ok(stamp) => {
                 self.disk_stamp = Some(stamp);
                 self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
-                self.toast(format!("Saved {}", path.display()));
+                self.toast_ok(format!("Saved {}", path.display()));
             }
             Err(dd_emailforge::storage::SaveError::Conflict) => {
                 self.suggested_init = None;
                 self.confirm_detail.clear();
                 self.confirm = Some(ConfirmKind::SaveConflict);
             }
-            Err(err) => self.toast(format!("Failed to save: {err:#}")),
+            Err(err) => self.toast_err(format!("Failed to save: {err:#}")),
         }
     }
 
@@ -538,9 +595,9 @@ impl Shell {
                 self.validation.clear();
                 self.validated = false;
                 self.clear_confirm();
-                self.toast("Reloaded template.json".into());
+                self.toast_ok("Reloaded template.json");
             }
-            Err(err) => self.toast(format!("Reload failed: {err}")),
+            Err(err) => self.toast_err(format!("Reload failed: {err}")),
         }
     }
 
@@ -553,8 +610,8 @@ impl Shell {
         };
         let dest = dd_emailforge::storage::unused_copy_path(&path);
         match dd_emailforge::storage::save_template(&dest, &template) {
-            Ok(()) => self.toast(format!("Saved a copy at {}", dest.display())),
-            Err(err) => self.toast(format!("Save a copy failed: {err:#}")),
+            Ok(()) => self.toast_ok(format!("Saved a copy at {}", dest.display())),
+            Err(err) => self.toast_err(format!("Save a copy failed: {err:#}")),
         }
     }
 
@@ -570,9 +627,9 @@ impl Shell {
                 self.disk_stamp = dd_emailforge::storage::read_stamp(&path).ok().flatten();
                 self.loaded_json = serde_json::to_string(&template).unwrap_or_default();
                 self.clear_confirm();
-                self.toast(format!("Overwrote {}", path.display()));
+                self.toast_ok(format!("Overwrote {}", path.display()));
             }
-            Err(err) => self.toast(format!("Overwrite failed: {err:#}")),
+            Err(err) => self.toast_err(format!("Overwrite failed: {err:#}")),
         }
     }
 
@@ -581,9 +638,67 @@ impl Shell {
         self.template.as_ref().map(|template| template.name.clone())
     }
 
+    #[cfg(test)]
+    pub fn open_path(&mut self, path: &Path) {
+        self.load_path(path);
+    }
+
+    #[cfg(test)]
+    pub fn outline_len(&self) -> usize {
+        self.outline().len()
+    }
+
+    #[cfg(test)]
+    pub fn outline_row_index(&self) -> usize {
+        self.outline_row
+    }
+
+    #[cfg(test)]
+    pub fn scroll_target(&self) -> usize {
+        self.outline_scroll_target
+    }
+
+    #[cfg(test)]
+    pub fn click_row(&mut self, index: usize) {
+        self.select_outline(index);
+    }
+
+    #[cfg(test)]
+    pub fn row_scroll_index(&self, row: usize) -> usize {
+        self.row_child_index(row)
+    }
+
+    #[cfg(test)]
+    pub fn advance_toasts(&mut self, by: Duration) {
+        self.expire_due(Instant::now() + by);
+    }
+
+    #[cfg(test)]
+    pub fn toast_messages(&self) -> Vec<String> {
+        self.toasts
+            .iter()
+            .map(|toast| toast.message.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn force_editor(&mut self, bin: Option<PathBuf>) {
+        self.editor_override = Some(bin);
+    }
+
+    #[cfg(test)]
+    pub fn open_terminal_editor_now(&mut self) {
+        self.open_terminal_editor();
+    }
+
+    #[cfg(test)]
+    pub fn launched_template(&self) -> Option<PathBuf> {
+        self.launched_editor.clone()
+    }
+
     fn validate_now(&mut self) {
         let Some(template) = &self.template else {
-            self.toast("No template open. n creates a starter and o opens a folder.".into());
+            self.toast_ok("No template open. n creates a starter and o opens a folder.");
             return;
         };
         let root = self
@@ -602,10 +717,14 @@ impl Shell {
         let count = report.errors.len();
         self.validation = lines;
         self.validated = true;
+        if let Some(index) = self.first_issue_child() {
+            self.outline_scroll_target = index;
+            self.outline_scroll.scroll_to_item(index);
+        }
         if count == 0 {
-            self.toast("Validation: no errors".into());
+            self.toast_ok("Validation: no errors");
         } else {
-            self.toast(format!("Validation: {count} errors"));
+            self.toast_err(format!("Validation: {count} errors"));
         }
     }
 
@@ -614,7 +733,36 @@ impl Shell {
         if len == 0 {
             return;
         }
-        self.outline_row = (self.outline_row as i32 + delta).clamp(0, len - 1) as usize;
+        let next = (self.outline_row as i32 + delta).clamp(0, len - 1) as usize;
+        self.select_outline(next);
+    }
+
+    fn select_outline(&mut self, index: usize) {
+        let len = self.outline().len();
+        if len == 0 {
+            return;
+        }
+        self.outline_row = index.min(len - 1);
+        let child = self.row_child_index(self.outline_row);
+        self.outline_scroll_target = child;
+        self.outline_scroll.scroll_to_item(child);
+    }
+
+    fn shows_path(&self) -> bool {
+        self.path
+            .as_ref()
+            .is_some_and(|path| !path.as_os_str().is_empty())
+    }
+
+    fn row_child_index(&self, row: usize) -> usize {
+        usize::from(self.shows_path()) + usize::from(self.template.is_some()) + row
+    }
+
+    fn first_issue_child(&self) -> Option<usize> {
+        if !self.validated || self.validation.is_empty() || self.template.is_none() {
+            return None;
+        }
+        Some(self.row_child_index(self.outline().len()) + 1)
     }
 
     fn open_sheet(&mut self) {
@@ -1042,17 +1190,84 @@ impl Shell {
         ) {
             Ok(path) => {
                 self.theme_label = target.label().to_string();
-                self.toast(format!("Theme saved ({})", path.display()));
+                self.toast_ok(format!("Theme saved ({})", path.display()));
             }
-            Err(err) => self.toast(format!("Theme save failed: {err}")),
+            Err(err) => self.toast_err(format!("Theme save failed: {err}")),
         }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         self.handle_key(&chord(event));
         self.flush_pending(cx);
+        if self.toast_timer_needed {
+            self.arm_toast_timer(cx);
+        }
         if self.quit && self.quit_runtime {
             cx.quit();
+        }
+    }
+
+    fn arm_toast_timer(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || self.toast_timer_armed {
+            self.toast_timer_needed = false;
+            return;
+        }
+        self.toast_timer_armed = true;
+        self.toast_timer_needed = false;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let keep = this.update(cx, |shell, cx| {
+                    shell.expire_due(Instant::now());
+                    cx.notify();
+                    shell
+                        .toasts
+                        .iter()
+                        .any(|toast| toast.kind == ToastKind::Success)
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |shell, _| shell.toast_timer_armed = false);
+        })
+        .detach();
+    }
+
+    fn editor_bin(&self) -> Option<PathBuf> {
+        if let Some(forced) = &self.editor_override {
+            return forced.clone();
+        }
+        find_on_path("dd_emailforge")
+    }
+
+    fn open_terminal_editor(&mut self) {
+        let Some(bin) = self.editor_bin() else {
+            self.toast_err("The terminal editor is not on PATH.");
+            return;
+        };
+        let Some(path) = self.path.clone() else {
+            self.toast_ok("No template open. n creates a starter and o opens a folder.");
+            return;
+        };
+        match self.launch_terminal_editor(&bin, &path) {
+            Ok(()) => self.toast_ok("Opened in the terminal editor."),
+            Err(err) => self.toast_err(format!("Could not open the terminal editor: {err}")),
+        }
+    }
+
+    fn launch_terminal_editor(&mut self, bin: &Path, template: &Path) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            let _ = bin;
+            self.launched_editor = Some(template.to_path_buf());
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        {
+            spawn_in_terminal(bin, template)
         }
     }
 
@@ -1144,6 +1359,10 @@ impl Render for Shell {
         let page = self.settings_page;
         let query = self.settings_query.clone();
         let scroll = self.settings_scroll.clone();
+        let outline_scroll = self.outline_scroll.clone();
+        if self.toast_timer_needed {
+            self.arm_toast_timer(cx);
+        }
 
         div()
             .id("shell")
@@ -1173,24 +1392,27 @@ impl Render for Shell {
                     .relative()
                     .overflow_hidden()
                     .child(outline_body(
+                        cx,
                         empty,
                         &path,
                         &outline,
                         outline_row,
                         validated,
                         &validation,
+                        &outline_scroll,
                         colors,
                     )),
             )
-            .child(band(
+            .child(footer_bar(
                 &footer,
                 row_h,
                 colors.raised,
                 colors.secondary,
                 colors.border,
+                cx,
             ))
             .when(!toasts.is_empty(), |shell| {
-                shell.child(toast_stack(&toasts, colors))
+                shell.child(toast_stack(&toasts, colors, cx))
             })
             .when(confirm.is_some(), |shell| {
                 shell.child(confirm_box(&confirm_body, colors, cx))
@@ -1316,37 +1538,56 @@ fn band(text: &str, height: f32, bg: gpui::Hsla, fg: gpui::Hsla, border: gpui::H
 }
 
 fn outline_body(
+    cx: &mut Context<Shell>,
     empty: bool,
     path: &str,
     outline: &[String],
     selected: usize,
     validated: bool,
     validation: &[String],
+    scroll: &ScrollHandle,
     colors: Chrome,
 ) -> gpui::Stateful<gpui::Div> {
-    let mut column = div().flex().flex_col().p(px(8.0)).gap(px(2.0));
+    let mut column = div()
+        .id("outline-scroll")
+        .track_scroll(scroll)
+        .absolute()
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .p(px(8.0))
+        .gap(px(2.0));
     if empty {
         column = column
+            .child(line(WINDOW_ROLE, colors.text))
             .child(line("no template is open", colors.text))
-            .child(line(
-                "n creates a starter and o opens a folder",
-                colors.secondary,
-            ));
+            .child(line("n creates a starter", colors.secondary))
+            .child(line("o opens a folder", colors.secondary))
+            .child(line(WINDOW_LIMIT, colors.secondary));
     } else {
         if !path.is_empty() {
             column = column.child(line(path, colors.secondary));
         }
+        column = column.child(line(WINDOW_OPEN, colors.secondary));
         for (index, row) in outline.iter().enumerate() {
             let on = index == selected;
             column = column.child(
                 div()
+                    .id(("outline-row", index))
                     .h(px(28.0))
                     .px(px(8.0))
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .cursor_pointer()
                     .when(on, |row| row.bg(colors.selected).text_color(colors.text))
+                    .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
+                        shell.select_outline(index);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
                     .child(row.clone()),
             );
         }
@@ -1361,36 +1602,91 @@ fn outline_body(
             }
         }
     }
-    div()
-        .id("outline-scroll")
-        .absolute()
-        .size_full()
-        .overflow_y_scroll()
-        .child(column)
+    column
 }
 
 fn line(text: &str, color: gpui::Hsla) -> gpui::Div {
     div().text_color(color).child(text.to_string())
 }
 
-fn toast_stack(toasts: &[String], colors: Chrome) -> gpui::Div {
-    div()
+fn toast_stack(toasts: &[Toast], colors: Chrome, cx: &mut Context<Shell>) -> gpui::Div {
+    let mut stack = div()
         .absolute()
         .bottom(px(36.0))
         .left(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .children(toasts.iter().map(|toast| {
+        .gap(px(4.0));
+    for (index, toast) in toasts.iter().enumerate() {
+        let error = toast.kind == ToastKind::Error;
+        stack = stack.child(
             div()
+                .id(("toast", index))
                 .px(px(8.0))
                 .py(px(4.0))
                 .bg(colors.panel)
                 .border_1()
                 .border_color(colors.accent)
                 .text_color(colors.text)
-                .child(toast.clone())
-        }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
+                    if shell
+                        .toasts
+                        .get(index)
+                        .is_some_and(|toast| toast.kind == ToastKind::Error)
+                    {
+                        shell.toasts.remove(index);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(toast.message.clone())
+                .when(error, |row| row.child("  Dismiss")),
+        );
+    }
+    stack
+}
+
+fn footer_bar(
+    text: &str,
+    height: f32,
+    bg: gpui::Hsla,
+    fg: gpui::Hsla,
+    border: gpui::Hsla,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
+    let mut row = div()
+        .h(px(height))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .bg(bg)
+        .text_color(fg)
+        .border_b_1()
+        .border_color(border)
+        .font_weight(FontWeight::BOLD);
+    if let Some((head, tail)) = text.split_once("Open in terminal editor") {
+        row = row
+            .child(head.to_string())
+            .child(
+                div()
+                    .id("open-terminal")
+                    .cursor_pointer()
+                    .text_color(fg)
+                    .on_click(cx.listener(|shell, _: &ClickEvent, _, cx| {
+                        shell.open_terminal_editor();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .child("Open in terminal editor"),
+            )
+            .child(tail.to_string());
+    } else {
+        row = row.child(text.to_string());
+    }
+    row
 }
 
 fn confirm_box(
@@ -1860,6 +2156,69 @@ fn text_row(
         .whitespace_nowrap()
         .when(on, |row| row.bg(colors.selected))
         .child(label.to_string())
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let candidate = dir.join(name);
+        is_executable(&candidate).then_some(candidate)
+    })
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+#[cfg(not(test))]
+fn spawn_in_terminal(bin: &Path, template: &Path) -> Result<(), String> {
+    let mut command = if let Some(term) = std::env::var_os("TERMINAL") {
+        let mut command = std::process::Command::new(term);
+        command.arg("-e");
+        command
+    } else if let Some(term) = [
+        "x-terminal-emulator",
+        "ghostty",
+        "kitty",
+        "alacritty",
+        "foot",
+        "gnome-terminal",
+        "konsole",
+        "xterm",
+    ]
+    .into_iter()
+    .find(|term| find_on_path(term).is_some())
+    {
+        let mut command = std::process::Command::new(term);
+        if term == "gnome-terminal" {
+            command.arg("--");
+        } else {
+            command.arg("-e");
+        }
+        command
+    } else if find_on_path("wezterm").is_some() {
+        let mut command = std::process::Command::new("wezterm");
+        command.args(["start", "--"]);
+        command
+    } else {
+        return Err("no terminal emulator found".into());
+    };
+    command
+        .arg(bin)
+        .arg(template)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
 fn confirm_message(kind: ConfirmKind) -> &'static str {
