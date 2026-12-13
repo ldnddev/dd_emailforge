@@ -1,5 +1,9 @@
 use super::super::*;
 
+fn same_issue(a: &crate::validate::ValidateIssue, b: &crate::validate::ValidateIssue) -> bool {
+    a.loc == b.loc && a.field == b.field && a.message == b.message
+}
+
 impl App {
     pub(in crate::tui) fn handle_modal_event(&mut self, evt: Event) -> Option<ModalResult> {
         let _ = self.modal.as_ref()?;
@@ -236,30 +240,38 @@ impl App {
     }
 
     fn handle_validation_errors_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {
-        let (errors_len, scroll) = match &self.modal {
+        let (issues_len, scroll) = match &self.modal {
             Some(Modal::ValidationErrors {
-                errors,
+                issues,
                 scroll_offset,
-            }) => (errors.len(), *scroll_offset),
+                ..
+            }) => (issues.len(), *scroll_offset),
             _ => return Some(ModalResult::CloseCancel),
         };
         match key.code {
             KeyCode::Enter => {
                 let issue = match &self.modal {
                     Some(Modal::ValidationErrors {
-                        errors,
+                        issues,
                         scroll_offset,
-                    }) => errors.get(*scroll_offset).cloned(),
+                        ..
+                    }) => issues.get(*scroll_offset).cloned(),
                     _ => None,
                 };
                 if let Some(issue) = issue {
+                    self.validation_resume = Some(scroll);
                     self.jump_to_issue(&issue);
+                    if !matches!(self.modal, Some(Modal::FormEdit { .. })) {
+                        self.validation_resume = None;
+                    }
                 } else {
+                    self.validation_resume = None;
                     self.modal = None;
                 }
                 Some(ModalResult::CloseSuccess)
             }
             KeyCode::Esc => {
+                self.validation_resume = None;
                 self.modal = None;
                 Some(ModalResult::CloseSuccess)
             }
@@ -271,7 +283,7 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 if let Some(Modal::ValidationErrors { scroll_offset, .. }) = self.modal.as_mut() {
-                    if scroll + 1 < errors_len.max(1) {
+                    if scroll + 1 < issues_len.max(1) {
                         *scroll_offset += 1;
                     }
                 }
@@ -285,7 +297,7 @@ impl App {
             }
             KeyCode::PageDown => {
                 if let Some(Modal::ValidationErrors { scroll_offset, .. }) = self.modal.as_mut() {
-                    *scroll_offset = (scroll + 5).min(errors_len.saturating_sub(1));
+                    *scroll_offset = (scroll + 5).min(issues_len.saturating_sub(1));
                 }
                 Some(ModalResult::Continue)
             }
@@ -315,24 +327,80 @@ impl App {
         }
     }
 
+    /// Show a report. Returns true when errors should stop preview or export.
+    /// Warnings stay in the report instead of expiring as toasts, and do not stop the action.
+    pub(in crate::tui) fn present_report(
+        &mut self,
+        report: &crate::validate::ValidateReport,
+        status: &str,
+    ) -> bool {
+        let blocked = !report.errors.is_empty();
+        if report.errors.is_empty() && report.warnings.is_empty() {
+            return false;
+        }
+        let mut issues = report.errors.clone();
+        issues.extend(report.warnings.iter().cloned());
+        self.modal = Some(Modal::ValidationErrors {
+            issues,
+            scroll_offset: 0,
+            status: status.to_string(),
+        });
+        blocked
+    }
+
     pub(in crate::tui) fn open_validation_modal(&mut self) {
-        let Some(template) = self.template.as_ref() else {
+        self.open_validation_modal_at(0);
+    }
+
+    pub(in crate::tui) fn resume_validation_report(&mut self) {
+        let Some(index) = self.validation_resume else {
+            return;
+        };
+        self.open_validation_modal_at(index);
+    }
+
+    fn open_validation_modal_at(&mut self, index: usize) {
+        let Some(template) = self.template.clone() else {
             self.push_toast(ToastLevel::Warning, super::super::EMPTY_TEMPLATE_HINT);
             return;
         };
         let root = self.path.as_ref().map(|p| crate::storage::template_root(p));
-        let report = crate::validate::validate_template_with_root(template, root.as_deref());
-        if !report.errors.is_empty() {
-            self.modal = Some(Modal::ValidationErrors {
-                errors: report.errors,
-                scroll_offset: 0,
+        let preview = crate::validate::validate_template_with_root(&template, root.as_deref());
+        let export = crate::validate::validate_template_for_export(&template, root.as_deref());
+        let preview_blocked = !preview.errors.is_empty();
+        let export_blocked = !export.errors.is_empty();
+        let mut issues = preview.errors;
+        for err in export.errors {
+            if !issues.iter().any(|seen| same_issue(seen, &err)) {
+                issues.push(err);
+            }
+        }
+        for warn in preview.warnings {
+            let covered = issues.iter().any(|seen| {
+                seen.field.is_some() && seen.loc == warn.loc && seen.field == warn.field
             });
+            if !covered {
+                issues.push(warn);
+            }
+        }
+        let status = match (preview_blocked, export_blocked) {
+            (false, false) => "Ready to preview. Ready to export.",
+            (false, true) => "Ready to preview. Not ready to export.",
+            (true, false) => "Not ready to preview. Ready to export.",
+            (true, true) => "Not ready to preview or export.",
+        };
+        if issues.is_empty() {
+            self.validation_resume = None;
+            self.modal = None;
+            self.push_toast(ToastLevel::Success, status);
             return;
         }
-        self.push_toast(ToastLevel::Success, "Validation passed");
-        for warn in report.warnings {
-            self.push_toast(ToastLevel::Warning, warn.to_string());
-        }
+        let scroll_offset = index.min(issues.len() - 1);
+        self.modal = Some(Modal::ValidationErrors {
+            issues,
+            scroll_offset,
+            status: status.to_string(),
+        });
     }
 
     fn handle_open_prompt_event(&mut self, key: event::KeyEvent) -> Option<ModalResult> {

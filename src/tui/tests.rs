@@ -40,7 +40,11 @@ fn chrome_app() -> App {
 }
 
 fn frame_text(app: &mut App) -> String {
-    let backend = TestBackend::new(120, 40);
+    frame_text_sized(app, 120, 40)
+}
+
+fn frame_text_sized(app: &mut App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal.draw(|f| app.draw(f)).expect("draw");
     let buf = terminal.backend().buffer();
@@ -707,11 +711,9 @@ fn f3_on_minimal_template_passes() {
     let mut app = app_with_template();
     send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert!(app.modal.is_none());
-    assert!(
-        app.toasts
-            .iter()
-            .any(|t| t.message.contains("Validation passed"))
-    );
+    assert!(app.toasts.iter().any(|t| {
+        t.message.contains("Ready to preview") && t.message.contains("Ready to export")
+    }));
 }
 
 #[test]
@@ -726,11 +728,9 @@ fn f3_on_transactional_starter_is_clean() {
     );
     send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert!(app.modal.is_none());
-    assert!(
-        app.toasts
-            .iter()
-            .any(|t| t.message.contains("Validation passed"))
-    );
+    assert!(app.toasts.iter().any(|t| {
+        t.message.contains("Ready to preview") && t.message.contains("Ready to export")
+    }));
     assert!(
         !app.toasts
             .iter()
@@ -751,8 +751,9 @@ fn f3_on_invalid_template_opens_modal() {
     );
     send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     match &app.modal {
-        Some(Modal::ValidationErrors { errors, .. }) => {
-            assert!(errors.iter().any(|e| e.contains("name is empty")));
+        Some(Modal::ValidationErrors { issues, status, .. }) => {
+            assert!(issues.iter().any(|e| e.contains("name is empty")));
+            assert_eq!(status, "Not ready to preview or export.");
         }
         other => panic!("expected ValidationErrors, got {other:?}"),
     }
@@ -2534,6 +2535,174 @@ fn f3_enter_jumps_to_head_name() {
         }
         other => panic!("expected FormEdit on Head name, got {other:?}"),
     }
+}
+
+#[test]
+fn f3_report_fits_one_error_and_five_warnings_at_80x24() {
+    let mut t = crate::model::Template::minimal();
+    t.name.clear();
+    t.head.fonts.push(crate::model::WebFont {
+        name: "Beryl".to_string(),
+        href: "https://fonts.googleapis.com/css2?family=Beryl&display=swap".to_string(),
+        extra: Default::default(),
+    });
+    t.head.json_ld = r#"{"name":"x"}"#.to_string();
+    t.body.nodes.push(crate::model::BodyNode::MjSection(
+        crate::model::MjSection {
+            children: vec![crate::model::SectionChild::MjColumn(crate::model::MjColumn {
+                components: vec![
+                    crate::model::ColumnChild::MjNavbar(crate::model::MjNavbar::default()),
+                    crate::model::ColumnChild::MjAccordion(crate::model::MjAccordion::default()),
+                    crate::model::ColumnChild::MjCarousel(crate::model::MjCarousel::default()),
+                ],
+                ..Default::default()
+            })],
+            ..Default::default()
+        },
+    ));
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(t),
+        None,
+    );
+    send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    let font_message =
+        "font 'Beryl' is registered but not used in brand.font_family or any node font_family";
+    assert_eq!(font_message.chars().count(), 84);
+    let text = frame_text_sized(&mut app, 80, 24);
+    assert!(text.contains("Check — 1 error, 5 warnings"), "{text}");
+    assert!(text.contains("Not ready to preview or export."), "{text}");
+    assert!(text.contains("error  Head → Name"), "{text}");
+    assert!(text.contains("warning  Head"), "{text}");
+    assert!(text.contains("warning  Block"), "{text}");
+    assert!(text.contains("Enter: jump"), "{text}");
+    assert!(text.contains("j/k: select"), "{text}");
+    assert!(text.contains("Esc: close"), "{text}");
+    assert!(text.contains("name is empty"), "{text}");
+    let messages = [
+        "head.json_ld has no @type at the root",
+        "mj-navbar has no mj-navbar-link children",
+        "mj-accordion has no mj-accordion-element children",
+        "mj-carousel has no mj-carousel-image children",
+        font_message,
+    ];
+    for message in messages {
+        send_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        let text = frame_text_sized(&mut app, 80, 24);
+        if message == font_message {
+            assert!(
+                !text.contains(font_message),
+                "wrapped warning should not stay on one row"
+            );
+            assert!(
+                text.contains("font 'Beryl' is registered but not used"),
+                "{text}"
+            );
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("t_family") && !line.contains("brand.font_family")),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains(message), "{text}");
+        }
+    }
+}
+
+#[test]
+fn f3_fix_returns_to_the_next_issue() {
+    let mut t = crate::model::Template::minimal();
+    t.name.clear();
+    t.head.json_ld = r#"{"name":"x"}"#.to_string();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(t),
+        None,
+    );
+    send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    for ch in "Spring".chars() {
+        send_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    match &app.modal {
+        Some(Modal::ValidationErrors {
+            issues,
+            scroll_offset,
+            status,
+        }) => {
+            assert_eq!(status, "Ready to preview. Ready to export.");
+            assert_eq!(*scroll_offset, 0);
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].message.contains("head.json_ld has no @type"));
+            assert!(!issues.iter().any(|issue| issue.contains("name is empty")));
+        }
+        other => panic!("expected the check report, got {other:?}"),
+    }
+    assert_eq!(app.template.as_ref().unwrap().name, "Spring");
+    assert!(
+        !app.toasts
+            .iter()
+            .any(|t| matches!(t.level, ToastLevel::Warning))
+    );
+}
+
+#[test]
+fn f3_groups_relative_images_for_export() {
+    let mut t = crate::model::Template::minimal();
+    t.body
+        .nodes
+        .push(crate::model::BodyNode::MjSection(crate::model::MjSection {
+            children: vec![crate::model::SectionChild::MjColumn(
+                crate::model::MjColumn {
+                    components: vec![
+                        crate::model::ColumnChild::MjImage(crate::model::MjImage {
+                            src: "images/hero.png".to_string(),
+                            alt: "Hero".to_string(),
+                            ..Default::default()
+                        }),
+                        crate::model::ColumnChild::MjImage(crate::model::MjImage {
+                            src: "images/logo.png".to_string(),
+                            alt: "Logo".to_string(),
+                            ..Default::default()
+                        }),
+                    ],
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        }));
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".to_string(),
+        None,
+        Some(t),
+        None,
+    );
+    send_key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::ValidationErrors { issues, status, .. }) => {
+            assert_eq!(status, "Ready to preview. Not ready to export.");
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].place(), "Head → Base URL");
+            assert!(issues[0].message.contains("images/hero.png"));
+            assert!(issues[0].message.contains("images/logo.png"));
+            assert!(matches!(
+                issues[0].level,
+                crate::validate::IssueLevel::Error
+            ));
+        }
+        other => panic!("expected one grouped export issue, got {other:?}"),
+    }
+    assert!(
+        !app.toasts
+            .iter()
+            .any(|t| matches!(t.level, ToastLevel::Warning))
+    );
 }
 
 fn section_widths_of(app: &App, node: usize) -> Vec<String> {

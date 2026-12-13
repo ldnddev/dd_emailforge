@@ -26,8 +26,15 @@ pub enum ValidateLoc {
     Node(Vec<NodeStep>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueLevel {
+    Error,
+    Warning,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidateIssue {
+    pub level: IssueLevel,
     pub message: String,
     pub loc: Option<ValidateLoc>,
     pub field: Option<String>,
@@ -38,11 +45,46 @@ impl ValidateIssue {
     pub fn contains(&self, needle: &str) -> bool {
         self.message.contains(needle)
     }
+
+    /// Block and field, as in `Head → Base URL`.
+    pub fn place(&self) -> String {
+        let block = match &self.loc {
+            Some(ValidateLoc::Head) => "Head",
+            Some(ValidateLoc::Brand) => "Brand",
+            Some(ValidateLoc::Body) => "Body",
+            Some(ValidateLoc::Node(_)) => "Block",
+            None => "Template",
+        };
+        match &self.field {
+            Some(field) => format!("{block} → {}", field_label(field)),
+            None => block.to_string(),
+        }
+    }
+}
+
+fn field_label(field: &str) -> String {
+    if field == "base_url" {
+        return "Base URL".to_string();
+    }
+    let mut out = String::new();
+    let mut cap = true;
+    for c in field.chars() {
+        if c == '_' || c == '.' {
+            out.push(' ');
+            cap = true;
+        } else if cap {
+            out.extend(c.to_uppercase());
+            cap = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 impl std::fmt::Display for ValidateIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        write!(f, "{}: {}", self.place(), self.message)
     }
 }
 
@@ -59,6 +101,7 @@ pub struct ValidateReport {
     pub errors: Vec<ValidateIssue>,
     pub warnings: Vec<ValidateIssue>,
     stack: Vec<LocFrame>,
+    relative_images: Vec<String>,
 }
 
 impl Default for ValidateReport {
@@ -67,6 +110,7 @@ impl Default for ValidateReport {
             errors: Vec::new(),
             warnings: Vec::new(),
             stack: Vec::new(),
+            relative_images: Vec::new(),
         }
     }
 }
@@ -96,6 +140,7 @@ impl ValidateReport {
 
     fn error(&mut self, message: impl Into<String>) {
         self.errors.push(ValidateIssue {
+            level: IssueLevel::Error,
             message: message.into(),
             loc: self.loc(),
             field: None,
@@ -104,6 +149,7 @@ impl ValidateReport {
 
     fn error_field(&mut self, field: &str, message: impl Into<String>) {
         self.errors.push(ValidateIssue {
+            level: IssueLevel::Error,
             message: message.into(),
             loc: self.loc(),
             field: Some(form_field_id(field)),
@@ -112,10 +158,27 @@ impl ValidateReport {
 
     fn warning(&mut self, message: impl Into<String>) {
         self.warnings.push(ValidateIssue {
+            level: IssueLevel::Warning,
             message: message.into(),
             loc: self.loc(),
             field: None,
         });
+    }
+
+    fn warning_field(&mut self, field: &str, message: impl Into<String>) {
+        self.warnings.push(ValidateIssue {
+            level: IssueLevel::Warning,
+            message: message.into(),
+            loc: self.loc(),
+            field: Some(form_field_id(field)),
+        });
+    }
+
+    fn note_relative_image(&mut self, src: &str) {
+        let src = src.trim().to_string();
+        if !src.is_empty() && !self.relative_images.iter().any(|seen| seen == &src) {
+            self.relative_images.push(src);
+        }
     }
 
     fn with_loc<R>(&mut self, frame: LocFrame, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -249,8 +312,21 @@ fn validate_inner(t: &Template, root: Option<&Path>, opts: ValidateOpts<'_>) -> 
                 ));
             }
         }
-        if relative_images && t.base_url.trim().is_empty() && !opts.export {
-            report.warning("base_url is empty while relative images exist".to_string());
+        if relative_images {
+            let images = report.relative_images.clone();
+            let base = opts.base_url.trim();
+            let https = base.to_ascii_lowercase().starts_with("https://");
+            if !https && !images.is_empty() {
+                let message = format!(
+                    "These images need an https:// base URL: {}",
+                    images.join(", ")
+                );
+                if opts.export {
+                    report.error_field("base_url", message);
+                } else if base.is_empty() {
+                    report.warning_field("base_url", message);
+                }
+            }
         }
     });
 
@@ -1212,15 +1288,7 @@ fn check_image_src(
         return;
     }
     *relative_images = true;
-    if opts.export {
-        let base = opts.base_url.trim();
-        if !base.starts_with("https://") {
-            report.error_field(
-                field,
-                format!("{field} is relative and requires an https:// base_url in export"),
-            );
-        }
-    }
+    report.note_relative_image(s);
     if let Some(root) = root {
         if !local_image_exists(root, s) {
             report.error_field(field, format!("Missing local image: {s}"));
@@ -1671,6 +1739,45 @@ mod tests {
         }));
         let r = validate_template_for_export(&t, None);
         assert!(report_has(&r, "https://"));
+    }
+
+    #[test]
+    fn two_relative_images_are_one_export_issue() {
+        let mut t = Template::minimal();
+        t.body.nodes.push(BodyNode::MjSection(MjSection {
+            children: vec![crate::model::SectionChild::MjColumn(MjColumn {
+                components: vec![
+                    ColumnChild::MjImage(MjImage {
+                        src: "images/hero.png".to_string(),
+                        alt: "Hero".to_string(),
+                        ..Default::default()
+                    }),
+                    ColumnChild::MjImage(MjImage {
+                        src: "images/logo.png".to_string(),
+                        alt: "Logo".to_string(),
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            })],
+            ..Default::default()
+        }));
+        let export = validate_template_for_export(&t, None);
+        assert_eq!(export.errors.len(), 1, "{:?}", export.errors);
+        assert!(export.warnings.is_empty(), "{:?}", export.warnings);
+        let err = &export.errors[0];
+        assert_eq!(err.level, IssueLevel::Error);
+        assert_eq!(err.loc, Some(ValidateLoc::Head));
+        assert_eq!(err.field.as_deref(), Some("base_url"));
+        assert_eq!(err.place(), "Head → Base URL");
+        assert!(err.message.contains("images/hero.png"), "{}", err.message);
+        assert!(err.message.contains("images/logo.png"), "{}", err.message);
+        let preview = validate_template(&t);
+        assert!(preview.errors.is_empty(), "{:?}", preview.errors);
+        assert_eq!(preview.warnings.len(), 1, "{:?}", preview.warnings);
+        assert_eq!(preview.warnings[0].level, IssueLevel::Warning);
+        assert_eq!(preview.warnings[0].field.as_deref(), Some("base_url"));
+        assert_eq!(preview.warnings[0].message, err.message);
     }
 
     fn section_with_column_padding(padding: Option<String>) -> Template {

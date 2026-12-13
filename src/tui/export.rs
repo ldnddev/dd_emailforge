@@ -30,15 +30,15 @@ impl App {
         }
         let root = storage::template_root(&path);
         let report = validate_template_for_export(&template, Some(&root));
-        if !report.errors.is_empty() {
-            self.modal = Some(Modal::ValidationErrors {
-                errors: report.errors,
-                scroll_offset: 0,
-            });
+        if self.present_report(
+            &report,
+            if report.errors.is_empty() {
+                "Ready to export."
+            } else {
+                "Not ready to export."
+            },
+        ) {
             return;
-        }
-        for w in report.warnings {
-            self.push_toast(ToastLevel::Warning, w.to_string());
         }
         let bin = match mjml::discover_mjml(&root) {
             Ok(p) => p,
@@ -188,15 +188,15 @@ impl App {
         };
         let root = storage::template_root(&path);
         let report = crate::validate::validate_template_with_root(&template, Some(&root));
-        if !report.errors.is_empty() {
-            self.modal = Some(Modal::ValidationErrors {
-                errors: report.errors,
-                scroll_offset: 0,
-            });
+        if self.present_report(
+            &report,
+            if report.errors.is_empty() {
+                "Ready to preview."
+            } else {
+                "Not ready to preview."
+            },
+        ) {
             return;
-        }
-        for w in report.warnings {
-            self.push_toast(ToastLevel::Warning, w.to_string());
         }
 
         let refresh = self.preview.as_ref().map(|session| {

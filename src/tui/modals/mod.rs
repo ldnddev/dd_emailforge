@@ -30,8 +30,9 @@ pub(in crate::tui) enum Modal {
     /// Save and quit, discard, or keep editing. Ctrl+Q does not choose.
     QuitPrompt,
     ValidationErrors {
-        errors: Vec<crate::validate::ValidateIssue>,
+        issues: Vec<crate::validate::ValidateIssue>,
         scroll_offset: usize,
+        status: String,
     },
     MjmlMissing {
         root: std::path::PathBuf,

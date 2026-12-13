@@ -231,6 +231,8 @@ pub(super) struct App {
     form_checkbox_hits: RefCell<Vec<(Rect, usize, usize)>>,
     /// Draw-time hit targets for textarea inner text (click-to-place cursor).
     form_textarea_hits: RefCell<Vec<form_textarea::TextareaHit>>,
+    /// Issue index to reopen after a check jump is applied or cancelled.
+    validation_resume: Option<usize>,
 }
 
 impl App {
@@ -318,6 +320,7 @@ impl App {
             form_expand_hits: RefCell::new(Vec::new()),
             form_checkbox_hits: RefCell::new(Vec::new()),
             form_textarea_hits: RefCell::new(Vec::new()),
+            validation_resume: None,
         }
     }
 

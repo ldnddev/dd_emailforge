@@ -148,6 +148,7 @@ impl App {
                             format!("Applied {}.", state.form.title),
                         );
                         self.write_mjml_sidecar();
+                        self.resume_validation_report();
                         return Some(ModalResult::CloseSuccess);
                     }
                     Err(e) => {
@@ -195,6 +196,7 @@ impl App {
             }
             self.form_textarea_expanded = false;
             self.modal = None;
+            self.resume_validation_report();
             return Some(ModalResult::CloseCancel);
         }
 

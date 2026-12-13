@@ -1,6 +1,14 @@
 use super::super::util::fit_segments;
 use super::super::*;
 
+fn issue_tally(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
 /// Leave a one-cell margin on a normal terminal. A 48-column terminal uses
 /// the full width so the action row still fits.
 fn message_modal_rect(area: Rect) -> Rect {
@@ -86,10 +94,11 @@ impl App {
                 );
             }
             Modal::ValidationErrors {
-                errors,
+                issues,
                 scroll_offset,
+                status,
             } => {
-                self.render_validation_errors_modal(frame, errors, *scroll_offset);
+                self.render_validation_errors_modal(frame, issues, *scroll_offset, status);
             }
             Modal::MjmlMissing { root, searched } => {
                 let msg = crate::mjml::not_found_message(root, searched);
@@ -181,13 +190,23 @@ impl App {
     fn render_validation_errors_modal(
         &self,
         frame: &mut ratatui::Frame,
-        errors: &[crate::validate::ValidateIssue],
+        issues: &[crate::validate::ValidateIssue],
         scroll_offset: usize,
+        status: &str,
     ) {
-        let area = centered_rect(70, 60, frame.area());
+        let area = message_modal_rect(frame.area());
         frame.render_widget(Clear, area);
+        let error_n = issues
+            .iter()
+            .filter(|issue| matches!(issue.level, crate::validate::IssueLevel::Error))
+            .count();
+        let warning_n = issues.len().saturating_sub(error_n);
         let block = Block::default()
-            .title(format!(" Validation — {} error(s) ", errors.len()))
+            .title(format!(
+                " Check — {}, {} ",
+                issue_tally(error_n, "error", "errors"),
+                issue_tally(warning_n, "warning", "warnings"),
+            ))
             .borders(Borders::ALL)
             .style(Style::default().bg(self.theme.modal_background))
             .border_style(Style::default().fg(self.theme.border_active))
@@ -198,55 +217,91 @@ impl App {
             );
         frame.render_widget(block.clone(), area);
         let inner = block.inner(area);
-        if inner.width < 4 || inner.height < 3 {
+        if inner.width == 0 || inner.height < 2 {
             return;
         }
-        let padding_x: u16 = 2;
-        let content_x = inner.x + padding_x;
-        let content_w = inner.width.saturating_sub(padding_x * 2);
-        let footer_height: u16 = 1;
-        let list_height = inner.height.saturating_sub(footer_height);
-        let visible = list_height as usize;
-        let selected = scroll_offset.min(errors.len().saturating_sub(1));
-        let start = if visible == 0 || errors.is_empty() {
+        let body_style = Style::default()
+            .fg(self.theme.modal_text)
+            .bg(self.theme.modal_background);
+        let label_style = Style::default()
+            .fg(self.theme.modal_labels)
+            .bg(self.theme.modal_background);
+        let list_rows = issues.len().min((inner.height as usize).saturating_sub(5));
+        let selected = if issues.is_empty() {
             0
-        } else if selected >= visible {
-            selected + 1 - visible
         } else {
-            0
+            scroll_offset.min(issues.len() - 1)
         };
-        for (i, issue) in errors.iter().skip(start).take(visible).enumerate() {
-            let row = inner.y + i as u16;
+        let start = if list_rows == 0 {
+            0
+        } else {
+            selected.saturating_sub(list_rows - 1)
+        };
+        frame.render_widget(
+            Paragraph::new(status).style(label_style),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        for i in 0..list_rows {
+            let issue = &issues[start + i];
+            let kind = match issue.level {
+                crate::validate::IssueLevel::Error => "error",
+                crate::validate::IssueLevel::Warning => "warning",
+            };
             let is_sel = start + i == selected;
             let style = if is_sel {
                 Style::default()
                     .fg(self.theme.text_active_focus)
                     .bg(self.theme.selected_background)
             } else {
-                Style::default()
-                    .fg(self.theme.modal_text)
-                    .bg(self.theme.modal_background)
+                body_style
             };
             frame.render_widget(
-                Paragraph::new(format!("- {issue}")).style(style),
+                Paragraph::new(format!("{kind}  {}", issue.place())).style(style),
                 Rect {
-                    x: content_x,
-                    y: row,
-                    width: content_w,
+                    x: inner.x,
+                    y: inner.y + 1 + i as u16,
+                    width: inner.width,
                     height: 1,
                 },
             );
         }
+        let action_y = inner.y + inner.height - 1;
+        let detail_y = inner.y + 1 + list_rows as u16;
+        let detail_h = action_y.saturating_sub(detail_y);
+        if detail_h > 0 {
+            let message = issues
+                .get(selected)
+                .map(|issue| issue.message.as_str())
+                .unwrap_or("");
+            frame.render_widget(
+                Paragraph::new(message)
+                    .style(body_style)
+                    .wrap(Wrap { trim: false }),
+                Rect {
+                    x: inner.x,
+                    y: detail_y,
+                    width: inner.width,
+                    height: detail_h,
+                },
+            );
+        }
+        let actions = fit_segments(
+            inner.width as usize,
+            &[],
+            &["Enter: jump", "j/k: select", "Esc: close"],
+            "  ",
+        );
         frame.render_widget(
-            Paragraph::new("Enter: jump  |  Esc: close  |  j/k: select").style(
-                Style::default()
-                    .fg(self.theme.modal_labels)
-                    .bg(self.theme.modal_background),
-            ),
+            Paragraph::new(actions).style(label_style),
             Rect {
-                x: content_x,
-                y: inner.y + list_height,
-                width: content_w,
+                x: inner.x,
+                y: action_y,
+                width: inner.width,
                 height: 1,
             },
         );
