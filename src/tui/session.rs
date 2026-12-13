@@ -71,9 +71,26 @@ impl App {
                     self.modal = Some(Modal::NewPrompt { path, starter });
                 }
             },
-            Err(e) => {
-                self.push_toast(ToastLevel::Warning, format!("{e:#}"));
-                self.modal = Some(Modal::NewPrompt { path, starter });
+            Err(err) => {
+                if let Some(conflict) = err.downcast_ref::<starters::InitConflict>() {
+                    let suggested = conflict.suggested.display().to_string();
+                    self.push_toast(
+                        ToastLevel::Warning,
+                        format!(
+                            "Left {} unchanged. In the way: {}. Press Enter to create {}.",
+                            dir.display(),
+                            conflict.names.join(", "),
+                            suggested
+                        ),
+                    );
+                    self.modal = Some(Modal::NewPrompt {
+                        path: suggested,
+                        starter,
+                    });
+                } else {
+                    self.push_toast(ToastLevel::Warning, format!("{err:#}"));
+                    self.modal = Some(Modal::NewPrompt { path, starter });
+                }
             }
         }
     }

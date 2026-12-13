@@ -6,8 +6,8 @@ use dd_emailforge::model::Template;
 use dd_emailforge::starters::StarterKind;
 use gpui::{
     App, ClickEvent, Context, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
-    prelude::*, relative,
+    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    prelude::*, px, relative,
 };
 use ldnddev_theme::{EditorKey, EditorOutcome, Palette, ThemeEditor, ThemePicker};
 
@@ -43,6 +43,7 @@ enum ConfirmKind {
     Quit,
     New,
     Open,
+    InitSuggested,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub struct Shell {
     settings_query_on: bool,
     settings_scroll: ScrollHandle,
     confirm: Option<ConfirmKind>,
+    confirm_detail: String,
+    suggested_init: Option<PathBuf>,
     pending: Pending,
     toasts: Vec<String>,
     pub quit: bool,
@@ -117,6 +120,8 @@ impl Shell {
             settings_query_on: false,
             settings_scroll: ScrollHandle::new(),
             confirm: None,
+            confirm_detail: String::new(),
+            suggested_init: None,
             pending: Pending::None,
             toasts: Vec::new(),
             quit: false,
@@ -205,8 +210,8 @@ impl Shell {
     #[cfg(test)]
     fn lines(&self) -> Vec<String> {
         let mut lines = vec!["dd_emailforge".to_string(), self.footer_text()];
-        if let Some(confirm) = self.confirm {
-            lines.push(confirm_message(confirm).to_string());
+        if self.confirm.is_some() {
+            lines.push(self.confirm_text());
         }
         if self.template.is_none() {
             lines.push("no template is open".to_string());
@@ -380,7 +385,7 @@ impl Shell {
 
     fn request_quit(&mut self) {
         if self.template_dirty() {
-            self.confirm = Some(ConfirmKind::Quit);
+            self.set_confirm(ConfirmKind::Quit);
         } else {
             self.quit = true;
         }
@@ -388,7 +393,7 @@ impl Shell {
 
     fn request_new(&mut self) {
         if self.template_dirty() {
-            self.confirm = Some(ConfirmKind::New);
+            self.set_confirm(ConfirmKind::New);
         } else {
             self.pending = Pending::New;
         }
@@ -396,9 +401,33 @@ impl Shell {
 
     fn request_open(&mut self) {
         if self.template_dirty() {
-            self.confirm = Some(ConfirmKind::Open);
+            self.set_confirm(ConfirmKind::Open);
         } else {
             self.pending = Pending::Open;
+        }
+    }
+
+    fn set_confirm(&mut self, kind: ConfirmKind) {
+        self.confirm = Some(kind);
+        self.confirm_detail.clear();
+        if kind != ConfirmKind::InitSuggested {
+            self.suggested_init = None;
+        }
+    }
+
+    fn clear_confirm(&mut self) {
+        self.confirm = None;
+        self.confirm_detail.clear();
+        self.suggested_init = None;
+    }
+
+    fn confirm_text(&self) -> String {
+        match self.confirm {
+            Some(ConfirmKind::InitSuggested) if !self.confirm_detail.is_empty() => {
+                self.confirm_detail.clone()
+            }
+            Some(kind) => confirm_message(kind).to_string(),
+            None => String::new(),
         }
     }
 
@@ -406,20 +435,52 @@ impl Shell {
         match key {
             "enter" | "y" => {
                 let kind = self.confirm.take();
+                let suggested = self.suggested_init.take();
+                self.confirm_detail.clear();
                 match kind {
                     Some(ConfirmKind::Quit) => self.quit = true,
                     Some(ConfirmKind::New) => self.pending = Pending::New,
                     Some(ConfirmKind::Open) => self.pending = Pending::Open,
+                    Some(ConfirmKind::InitSuggested) => {
+                        if let Some(path) = suggested {
+                            self.create_starter(&path);
+                        }
+                    }
                     None => {}
                 }
             }
-            "escape" | "n" => self.confirm = None,
+            "escape" | "n" => self.clear_confirm(),
             "ctrl-q" if self.confirm == Some(ConfirmKind::Quit) => {
-                self.confirm = None;
+                self.clear_confirm();
                 self.quit = true;
             }
             _ => {}
         }
+    }
+
+    fn create_starter(&mut self, path: &Path) {
+        match dd_emailforge::starters::init_template_dir(path, StarterKind::Welcome) {
+            Ok(json) => self.load_path(&json),
+            Err(err) => {
+                if let Some(conflict) = err.downcast_ref::<dd_emailforge::starters::InitConflict>()
+                {
+                    self.suggested_init = Some(conflict.suggested.clone());
+                    self.confirm_detail = format!(
+                        "In the way: {}. Create {} instead?",
+                        conflict.names.join(", "),
+                        conflict.suggested.display()
+                    );
+                    self.confirm = Some(ConfirmKind::InitSuggested);
+                } else {
+                    self.toast(format!("{err:#}"));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn create_starter_at(&mut self, path: &Path) {
+        self.create_starter(path);
     }
 
     fn save_template(&mut self) {
@@ -543,7 +604,11 @@ impl Shell {
             self.toggle_save_target();
             return;
         }
-        if self.settings_page == 0 && self.sheet.as_ref().is_some_and(|sheet| sheet.editor.is_some())
+        if self.settings_page == 0
+            && self
+                .sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.editor.is_some())
         {
             self.editor_key(key);
             return;
@@ -586,21 +651,19 @@ impl Shell {
     }
 
     fn sheet_escape(&mut self) {
-        if self.sheet.as_ref().is_some_and(|sheet| sheet.editor.is_some()) {
+        if self
+            .sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.editor.is_some())
+        {
             let was_hex = self.editing_hex();
             let outcome = self.editor_handle(EditorKey::Esc);
             if was_hex && matches!(outcome, Some(EditorOutcome::None)) {
                 return;
             }
             if matches!(outcome, Some(EditorOutcome::Closed { .. })) {
-                let direct = self
-                    .sheet
-                    .as_ref()
-                    .is_some_and(|sheet| sheet.direct_editor);
-                let list = self
-                    .sheet
-                    .as_ref()
-                    .map(|sheet| sheet.list_palette.clone());
+                let direct = self.sheet.as_ref().is_some_and(|sheet| sheet.direct_editor);
+                let list = self.sheet.as_ref().map(|sheet| sheet.list_palette.clone());
                 if let Some(sheet) = &mut self.sheet {
                     sheet.editor = None;
                     sheet.hex_error = None;
@@ -824,14 +887,8 @@ impl Shell {
         match outcome {
             Some(EditorOutcome::RequestSave) => self.save_theme(),
             Some(EditorOutcome::Closed { .. }) => {
-                let direct = self
-                    .sheet
-                    .as_ref()
-                    .is_some_and(|sheet| sheet.direct_editor);
-                let list = self
-                    .sheet
-                    .as_ref()
-                    .map(|sheet| sheet.list_palette.clone());
+                let direct = self.sheet.as_ref().is_some_and(|sheet| sheet.direct_editor);
+                let list = self.sheet.as_ref().map(|sheet| sheet.list_palette.clone());
                 if let Some(sheet) = &mut self.sheet {
                     sheet.editor = None;
                     sheet.hex_error = None;
@@ -944,10 +1001,7 @@ impl Shell {
                 return;
             };
             this.update(cx, |shell, cx| {
-                match dd_emailforge::starters::init_template_dir(&path, StarterKind::Welcome) {
-                    Ok(json) => shell.load_path(&json),
-                    Err(err) => shell.toast(format!("{err:#}")),
-                }
+                shell.create_starter(&path);
                 cx.notify();
             })
             .ok();
@@ -977,7 +1031,6 @@ impl Shell {
         })
         .detach();
     }
-
 }
 
 impl Focusable for Shell {
@@ -1006,6 +1059,7 @@ impl Render for Shell {
         let validated = self.validated;
         let toasts = self.toasts.clone();
         let confirm = self.confirm;
+        let confirm_body = self.confirm_text();
         let sheet = self.sheet_view();
         let page = self.settings_page;
         let query = self.settings_query.clone();
@@ -1059,11 +1113,7 @@ impl Render for Shell {
                 shell.child(toast_stack(&toasts, colors))
             })
             .when(confirm.is_some(), |shell| {
-                shell.child(confirm_box(
-                    confirm_message(confirm.unwrap_or(ConfirmKind::Quit)),
-                    colors,
-                    cx,
-                ))
+                shell.child(confirm_box(&confirm_body, colors, cx))
             })
             .when(sheet.is_some(), |shell| {
                 shell.child(settings_panel(
@@ -1155,13 +1205,7 @@ impl Shell {
                 .rows
                 .iter()
                 .enumerate()
-                .map(|(index, row)| {
-                    (
-                        index,
-                        theme_row_label(row),
-                        index == sheet.picker.selected,
-                    )
-                })
+                .map(|(index, row)| (index, theme_row_label(row), index == sheet.picker.selected))
                 .collect(),
             colors,
             direct: sheet.direct_editor,
@@ -1496,12 +1540,7 @@ fn settings_scroll(
     if !query.trim().is_empty() {
         for (index, label) in sheet.results.iter().enumerate() {
             let on = index == sheet.result_row;
-            body = body.child(text_row(
-                ("settings-result", index),
-                label,
-                on,
-                colors,
-            ));
+            body = body.child(text_row(("settings-result", index), label, on, colors));
         }
         return body;
     }
@@ -1510,24 +1549,27 @@ fn settings_scroll(
             .child(outlined(
                 "Density",
                 colors,
-                div().flex().flex_col().child(choice_row(
-                    cx,
-                    "density-comfortable",
-                    "Comfortable",
-                    sheet.density == "Comfortable",
-                    sheet.window_row == 0,
-                    colors,
-                    |shell| shell.set_density(Density::Comfortable),
-                ))
-                .child(choice_row(
-                    cx,
-                    "density-compact",
-                    "Compact",
-                    sheet.density == "Compact",
-                    false,
-                    colors,
-                    |shell| shell.set_density(Density::Compact),
-                )),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(choice_row(
+                        cx,
+                        "density-comfortable",
+                        "Comfortable",
+                        sheet.density == "Comfortable",
+                        sheet.window_row == 0,
+                        colors,
+                        |shell| shell.set_density(Density::Comfortable),
+                    ))
+                    .child(choice_row(
+                        cx,
+                        "density-compact",
+                        "Compact",
+                        sheet.density == "Compact",
+                        false,
+                        colors,
+                        |shell| shell.set_density(Density::Compact),
+                    )),
             ))
             .child(div().h(px(12.0)))
             .child(outlined(
@@ -1571,10 +1613,8 @@ fn settings_scroll(
                         .cursor_pointer()
                         .when(*on, |row| row.bg(colors.selected))
                         .on_click(cx.listener(move |shell, _: &ClickEvent, _, cx| {
-                            if let Some(editor) = shell
-                                .sheet
-                                .as_mut()
-                                .and_then(|sheet| sheet.editor.as_mut())
+                            if let Some(editor) =
+                                shell.sheet.as_mut().and_then(|sheet| sheet.editor.as_mut())
                             {
                                 editor.select(index);
                             }
@@ -1621,10 +1661,7 @@ fn settings_scroll(
         &format!("Source: {} · Status: {}", sheet.source, sheet.status),
         colors.secondary,
     ))
-    .child(line(
-        &format!("Save to {}", sheet.save_label),
-        colors.text,
-    ))
+    .child(line(&format!("Save to {}", sheet.save_label), colors.text))
     .child(
         div()
             .id("edit-colors")
@@ -1662,10 +1699,7 @@ fn shortcut_column(colors: Chrome) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(line(
-            "GUI key, then TUI key.",
-            colors.secondary,
-        ));
+        .child(line("GUI key, then TUI key.", colors.secondary));
     for row in shortcuts::lines() {
         column = column.child(
             div()
@@ -1753,6 +1787,7 @@ fn confirm_message(kind: ConfirmKind) -> &'static str {
         ConfirmKind::Quit => "Unsaved changes. Quit anyway?",
         ConfirmKind::New => "Unsaved changes. New template anyway?",
         ConfirmKind::Open => "Unsaved changes. Open another template anyway?",
+        ConfirmKind::InitSuggested => "Create the template in a new folder?",
     }
 }
 

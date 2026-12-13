@@ -26,11 +26,8 @@ fn mount(cx: &mut TestAppContext, options: ShellOptions) -> gpui::Entity<Shell> 
 #[gpui::test]
 fn main_window_is_centered_1280_by_800(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let options = windows::main_window_options(Bounds::centered(
-            None,
-            size(px(1280.0), px(800.0)),
-            cx,
-        ));
+        let options =
+            windows::main_window_options(Bounds::centered(None, size(px(1280.0), px(800.0)), cx));
         assert_eq!(options.app_id.as_deref(), Some(MAIN_APP_ID));
         assert_eq!(MAIN_APP_ID, "dev.ldnddev.dd_emailforge");
         let bounds = options.window_bounds.expect("bounds").get_bounds();
@@ -64,7 +61,10 @@ fn settings_sheet_pages_and_second_f1_restores_palette(cx: &mut TestAppContext) 
             "{text}"
         );
         assert!(text.contains("> Themes"), "{text}");
-        assert!(text.contains("F1: Settings  Esc: Close  Ctrl+Q: Quit"), "{text}");
+        assert!(
+            text.contains("F1: Settings  Esc: Close  Ctrl+Q: Quit"),
+            "{text}"
+        );
         if text.contains("Theme color editor") {
             shell.handle_key("right");
         } else {
@@ -111,8 +111,43 @@ fn empty_open_says_no_template_is_open(cx: &mut TestAppContext) {
         assert!(text.contains("no template is open"), "{text}");
         assert!(text.contains("n creates a starter"), "{text}");
         assert!(text.contains("o opens a folder"), "{text}");
-        assert!(!text.contains("\n> HEAD") && !text.contains("\n  HEAD"), "{text}");
+        assert!(
+            !text.contains("\n> HEAD") && !text.contains("\n  HEAD"),
+            "{text}"
+        );
     });
+}
+
+#[gpui::test]
+fn new_folder_with_package_json_offers_a_free_subfolder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("welcome");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let pkg = blocked.join("package.json");
+    let original = b"{\"name\":\"keep\"}\n";
+    std::fs::write(&pkg, original).unwrap();
+    let shell = mount(cx, opts(dir.path(), None));
+    shell.update(cx, |shell, _| {
+        shell.create_starter_at(&blocked);
+        let text = shell.visible_text();
+        assert!(text.contains("package.json"), "{text}");
+        assert!(text.contains("welcome-2"), "{text}");
+        assert!(text.contains("no template is open"), "{text}");
+        shell.handle_key("escape");
+        let text = shell.visible_text();
+        assert!(text.contains("no template is open"), "{text}");
+        assert!(!text.contains("Create"), "{text}");
+        assert!(!dir.path().join("welcome-2").exists());
+        shell.create_starter_at(&blocked);
+        shell.handle_key("enter");
+        let text = shell.visible_text();
+        assert!(text.contains("welcome-2"), "{text}");
+        assert!(text.contains("template.json"), "{text}");
+        assert!(!text.contains("no template is open"), "{text}");
+    });
+    assert_eq!(std::fs::read(&pkg).unwrap(), original);
+    assert!(!blocked.join("template.json").exists());
+    assert!(dir.path().join("welcome-2").join("template.json").is_file());
 }
 
 #[gpui::test]
@@ -149,10 +184,7 @@ fn gui_json_round_trip_leaves_template_json(cx: &mut TestAppContext) {
         shell.set_density(Density::Compact);
         shell.set_vim_keys(false);
         shell.set_reduced_motion(true);
-        assert_eq!(
-            shell.settings_file_path(),
-            dir.path().join("gui.json")
-        );
+        assert_eq!(shell.settings_file_path(), dir.path().join("gui.json"));
     });
     let loaded = settings::load_from(&dir.path().join("gui.json"));
     assert_eq!(loaded.density, Density::Compact);

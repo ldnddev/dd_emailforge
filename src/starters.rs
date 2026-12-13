@@ -65,25 +65,151 @@ impl Template {
     }
 }
 
-/// Create a template folder: `template.json`, `package.json`, `.gitignore`, `images/.gitkeep`.
-/// Refuses to overwrite an existing `template.json`.
-pub fn init_template_dir(dir: &Path, kind: StarterKind) -> anyhow::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let json = dir.join("template.json");
-    if json.exists() {
-        anyhow::bail!("refusing to overwrite existing {}", json.display());
-    }
-    let slug = folder_slug(dir);
-    let template = Template::starter(kind, &slug);
-    storage::save_template(&json, &template)?;
+/// Files already in `dir` that `init` would replace. `images` counts only when
+/// it exists and is not a directory.
+#[derive(Debug)]
+pub struct InitConflict {
+    pub names: Vec<String>,
+    pub suggested: PathBuf,
+}
 
-    let pkg = dir.join("package.json");
-    fs::write(&pkg, package_json(&slug))?;
-    fs::write(dir.join(".gitignore"), TEMPLATE_GITIGNORE)?;
+impl std::fmt::Display for InitConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "refusing to change this folder; in the way: {}. A free folder is {}",
+            self.names.join(", "),
+            self.suggested.display()
+        )
+    }
+}
+
+impl std::error::Error for InitConflict {}
+
+pub fn format_init_conflict(requested: &Path, conflict: &InitConflict) -> String {
+    format!(
+        "Left {} unchanged.\nIn the way: {}.\nNothing was written.\nCreate the template in {} instead:\n  dd_emailforge init {}",
+        requested.display(),
+        conflict.names.join(", "),
+        conflict.suggested.display(),
+        quote_path(&conflict.suggested)
+    )
+}
+
+fn quote_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        text
+    }
+}
+
+fn colliding_names(dir: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for file in ["template.json", "package.json", ".gitignore"] {
+        if dir.join(file).exists() {
+            names.push(file.to_string());
+        }
+    }
     let images = dir.join("images");
-    fs::create_dir_all(&images)?;
-    fs::write(images.join(".gitkeep"), "")?;
-    Ok(json)
+    if images.exists() && !images.is_dir() {
+        names.push("images".to_string());
+    }
+    names
+}
+
+/// `<dir>-2`, then `-3`, skipping any path that already exists.
+pub fn suggest_init_dir(dir: &Path) -> PathBuf {
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    let stem = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| name != "." && name != "..")
+        .unwrap_or_else(|| "template".to_string());
+    for n in 2..10_000 {
+        let candidate = parent.join(format!("{stem}-{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem}-2"))
+}
+
+/// Create a template folder: `template.json`, `package.json`, `.gitignore`, `images/.gitkeep`.
+/// Checks every destination first. A collision writes nothing and returns [`InitConflict`].
+pub fn init_template_dir(dir: &Path, kind: StarterKind) -> anyhow::Result<PathBuf> {
+    write_starter(dir, kind, None)
+}
+
+fn write_starter(
+    dir: &Path,
+    kind: StarterKind,
+    fail_after_files: Option<usize>,
+) -> anyhow::Result<PathBuf> {
+    let names = colliding_names(dir);
+    if !names.is_empty() {
+        return Err(InitConflict {
+            names,
+            suggested: suggest_init_dir(dir),
+        }
+        .into());
+    }
+
+    let mut created_files = Vec::new();
+    let mut created_dirs = Vec::new();
+    let outcome = (|| -> anyhow::Result<PathBuf> {
+        if !dir.exists() {
+            fs::create_dir_all(dir)?;
+            created_dirs.push(dir.to_path_buf());
+        }
+        let slug = folder_slug(dir);
+        let json = dir.join("template.json");
+        let template = Template::starter(kind, &slug);
+        storage::save_template(&json, &template)?;
+        created_files.push(json.clone());
+        fail_after(&created_files, fail_after_files)?;
+
+        let pkg = dir.join("package.json");
+        fs::write(&pkg, package_json(&slug))?;
+        created_files.push(pkg);
+        fail_after(&created_files, fail_after_files)?;
+
+        let ignore = dir.join(".gitignore");
+        fs::write(&ignore, TEMPLATE_GITIGNORE)?;
+        created_files.push(ignore);
+        fail_after(&created_files, fail_after_files)?;
+
+        let images = dir.join("images");
+        if !images.exists() {
+            fs::create_dir(&images)?;
+            created_dirs.push(images.clone());
+        }
+        let keep = images.join(".gitkeep");
+        if !keep.exists() {
+            fs::write(&keep, "")?;
+            created_files.push(keep);
+            fail_after(&created_files, fail_after_files)?;
+        }
+        Ok(json)
+    })();
+
+    if outcome.is_err() {
+        for path in created_files.iter().rev() {
+            let _ = fs::remove_file(path);
+        }
+        for path in created_dirs.iter().rev() {
+            let _ = fs::remove_dir(path);
+        }
+    }
+    outcome
+}
+
+fn fail_after(created_files: &[PathBuf], fail_after_files: Option<usize>) -> anyhow::Result<()> {
+    if fail_after_files == Some(created_files.len()) {
+        anyhow::bail!("simulated init write failure");
+    }
+    Ok(())
 }
 
 /// Printed after a successful `init`. Local `npm install` is optional when
@@ -398,8 +524,93 @@ mod tests {
     fn init_refuses_overwrite() {
         let dir = temp_dir().join("exists");
         init_template_dir(&dir, StarterKind::Welcome).unwrap();
+        let pkg_before = fs::read(dir.join("package.json")).unwrap();
+        let ignore_before = fs::read(dir.join(".gitignore")).unwrap();
         let err = init_template_dir(&dir, StarterKind::Promo).unwrap_err();
-        assert!(err.to_string().contains("refusing to overwrite"));
+        let conflict = err.downcast_ref::<InitConflict>().expect("conflict");
+        assert_eq!(
+            conflict.names,
+            vec![
+                "template.json".to_string(),
+                "package.json".to_string(),
+                ".gitignore".to_string()
+            ]
+        );
+        assert!(err.to_string().contains("refusing to change"));
+        assert_eq!(fs::read(dir.join("package.json")).unwrap(), pkg_before);
+        assert_eq!(fs::read(dir.join(".gitignore")).unwrap(), ignore_before);
+        assert_eq!(conflict.suggested, dir.parent().unwrap().join("exists-2"));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn init_does_not_replace_package_json() {
+        let dir = temp_dir().join("pkg");
+        fs::create_dir_all(&dir).unwrap();
+        let original = b"{\"name\":\"keep\"}\n";
+        fs::write(dir.join("package.json"), original).unwrap();
+        let err = init_template_dir(&dir, StarterKind::Promo).unwrap_err();
+        let conflict = err.downcast_ref::<InitConflict>().expect("conflict");
+        assert_eq!(conflict.names, vec!["package.json".to_string()]);
+        assert_eq!(fs::read(dir.join("package.json")).unwrap(), original);
+        assert!(!dir.join("template.json").exists());
+        assert!(!dir.join(".gitignore").exists());
+        let report = format_init_conflict(&dir, conflict);
+        assert!(report.contains("package.json"));
+        assert!(report.contains("pkg-2"));
+        assert!(report.contains("Nothing was written"));
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn init_leaves_gitignore_and_images_file_untouched() {
+        let dir = temp_dir().join("assets");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".gitignore"), "keep-me\n").unwrap();
+        fs::write(dir.join("images"), "not-a-dir").unwrap();
+        let ignore_before = fs::read(dir.join(".gitignore")).unwrap();
+        let images_before = fs::read(dir.join("images")).unwrap();
+        let err = init_template_dir(&dir, StarterKind::Welcome).unwrap_err();
+        let conflict = err.downcast_ref::<InitConflict>().expect("conflict");
+        assert!(conflict.names.iter().any(|name| name == ".gitignore"));
+        assert!(conflict.names.iter().any(|name| name == "images"));
+        assert!(!dir.join("template.json").exists());
+        assert_eq!(fs::read(dir.join(".gitignore")).unwrap(), ignore_before);
+        assert_eq!(fs::read(dir.join("images")).unwrap(), images_before);
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn suggest_skips_taken_names() {
+        let parent = temp_dir();
+        let dir = parent.join("welcome");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("package.json"), "keep").unwrap();
+        fs::create_dir_all(parent.join("welcome-2")).unwrap();
+        let err = init_template_dir(&dir, StarterKind::Welcome).unwrap_err();
+        let conflict = err.downcast_ref::<InitConflict>().expect("conflict");
+        assert_eq!(conflict.suggested, parent.join("welcome-3"));
+        assert!(!parent.join("welcome-3").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("package.json")).unwrap(),
+            "keep"
+        );
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn failed_init_rolls_back_and_retries() {
+        let dir = temp_dir().join("partial");
+        let err = write_starter(&dir, StarterKind::Welcome, Some(1)).unwrap_err();
+        assert!(err.to_string().contains("simulated init write failure"));
+        assert!(!dir.join("template.json").exists());
+        assert!(!dir.join("package.json").exists());
+        assert!(!dir.join(".gitignore").exists());
+        let json = init_template_dir(&dir, StarterKind::Welcome).unwrap();
+        assert!(json.is_file());
+        assert!(dir.join("package.json").is_file());
+        assert!(dir.join(".gitignore").is_file());
+        assert!(dir.join("images/.gitkeep").is_file());
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 

@@ -107,8 +107,12 @@ fn cmd_init(dir: &PathBuf, from: StarterKind) -> ExitCode {
             println!("{}", starters::init_next_steps(dir));
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("{e:#}");
+        Err(err) => {
+            if let Some(conflict) = err.downcast_ref::<starters::InitConflict>() {
+                eprintln!("{}", starters::format_init_conflict(dir, conflict));
+            } else {
+                eprintln!("{err:#}");
+            }
             ExitCode::from(1)
         }
     }

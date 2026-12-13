@@ -2017,6 +2017,41 @@ fn n_creates_and_adopts_starter() {
 }
 
 #[test]
+fn new_prompt_offers_a_free_folder_when_files_collide() {
+    let parent = unique_temp("collide");
+    let dir = parent.join("welcome");
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = b"{\"name\":\"keep\"}\n";
+    std::fs::write(dir.join("package.json"), original).unwrap();
+    let mut app = chrome_app();
+    send_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    for _ in 0..20 {
+        send_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    }
+    send_paste(&mut app, &dir.display().to_string());
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    match &app.modal {
+        Some(Modal::NewPrompt { path, .. }) => {
+            assert!(path.ends_with("welcome-2"), "{path}");
+        }
+        other => panic!("expected NewPrompt, got {other:?}"),
+    }
+    assert!(app.template.is_none());
+    assert_eq!(std::fs::read(dir.join("package.json")).unwrap(), original);
+    assert!(!dir.join("template.json").exists());
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.message.contains("package.json"))
+    );
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.template.is_some());
+    assert!(parent.join("welcome-2").join("template.json").is_file());
+    assert_eq!(std::fs::read(dir.join("package.json")).unwrap(), original);
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[test]
 fn dirty_n_confirms_before_new_prompt() {
     let mut app = app_with_template();
     app.dirty = true;
