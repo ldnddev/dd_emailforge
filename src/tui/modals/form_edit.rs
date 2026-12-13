@@ -117,7 +117,7 @@ impl App {
                         items.push(state);
                     }
                     self.form_textarea_expanded = false;
-                    self.push_toast(ToastLevel::Success, "Item saved — editing parent.");
+                    self.push_toast(ToastLevel::Success, "Applied item — editing parent.");
                     self.modal = Some(Modal::FormEdit {
                         state: parent,
                         cursor,
@@ -139,8 +139,14 @@ impl App {
                 match applied {
                     Ok(()) => {
                         self.form_textarea_expanded = false;
-                        let msg = format!("Saved {}.", state.form.title);
-                        self.push_toast(ToastLevel::Success, msg);
+                        self.applied_json = self
+                            .template
+                            .as_ref()
+                            .and_then(|template| serde_json::to_string(template).ok());
+                        self.push_toast(
+                            ToastLevel::Success,
+                            format!("Applied {}.", state.form.title),
+                        );
                         self.write_mjml_sidecar();
                         return Some(ModalResult::CloseSuccess);
                     }

@@ -131,6 +131,10 @@ impl App {
         self.save_conflict = false;
         self.save_retry_at = None;
         self.save_backoff = std::time::Duration::from_secs(2);
+        self.save_writing = false;
+        self.save_error = None;
+        self.applied_json = None;
+        self.last_disk_save = super::DiskSave::Json;
         self.dirty = false;
         self.dirty_since = None;
         self.undo_stack.clear();

@@ -2504,11 +2504,35 @@ fn failed_autosave_keeps_dirty_and_waits() {
     app.dirty = true;
     app.dirty_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
     let now = std::time::Instant::now();
+    let before = app.selected_row;
     assert!(app.tick_autosave(now));
     assert!(app.dirty);
-    assert!(app.toasts.iter().any(|toast| {
-        toast.level == ToastLevel::Error && toast.message.contains("Autosave failed")
-    }));
+    assert!(
+        app.save_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Autosave failed")
+    );
+    assert!(
+        !app.toasts
+            .iter()
+            .any(|toast| toast.level == ToastLevel::Success)
+    );
+    app.prune_toasts();
+    assert!(
+        app.save_error.is_some(),
+        "the save error expires with the toasts"
+    );
+    assert!(app.modal.is_none());
+    send_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_ne!(app.selected_row, before);
+    assert!(app.modal.is_none());
+    let frame = frame_text(&mut app);
+    assert!(frame.contains("save failed"), "{frame}");
+    assert!(frame.contains("r Retry"), "{frame}");
+    assert!(frame.contains("c Save a copy"), "{frame}");
+    send_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    assert!(app.save_error.is_some());
     assert!(
         !app.toasts
             .iter()
@@ -2518,6 +2542,126 @@ fn failed_autosave_keeps_dirty_and_waits() {
     let wake = app.next_wake(now).expect("retry is scheduled");
     assert_ne!(wake, std::time::Duration::ZERO);
     assert!(wake >= std::time::Duration::from_secs(1), "{wake:?}");
+    send_key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+    assert!(app.save_error.is_none());
+    assert!(frame_text(&mut app).contains("unsaved"));
+    let copy_name = format!("{}-copy.json", dir.file_name().unwrap().to_str().unwrap());
+    assert!(dir.parent().unwrap().join(copy_name).is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_back_to_saved_clears_dirty_and_quit() {
+    use crate::model::{BodyNode, EmailHeader};
+    let mut template = crate::model::Template::minimal();
+    template.body.nodes.push(BodyNode::EmailHeader(EmailHeader {
+        logo_src: String::new(),
+        logo_alt: String::new(),
+        logo_href: None,
+        logo_width: "160px".into(),
+        background_color: None,
+        extra: Default::default(),
+    }));
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(template),
+        None,
+    );
+    let row = app
+        .tree_rows()
+        .iter()
+        .position(|row| row.label.contains("email-header"))
+        .expect("header row");
+    app.selected_row = row;
+    send_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    app.mark_dirty_if_changed();
+    assert!(app.dirty);
+    send_key(&mut app, KeyCode::Char('u'), KeyModifiers::NONE);
+    app.mark_dirty_if_changed();
+    assert!(!app.dirty);
+    assert!(app.dirty_since.is_none());
+    send_key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert!(app.should_quit);
+    assert!(!matches!(app.modal, Some(Modal::QuitPrompt)));
+}
+
+#[test]
+fn applying_a_field_is_not_a_disk_save() {
+    let mut app = app_with_template();
+    app.header_copy = "PINNED HEADER".into();
+    app.selected_row = 1;
+    send_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    form_state_mut(&mut app).set("font_family", "Raleway, Arial, sans-serif");
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    app.mark_dirty_if_changed();
+    assert!(
+        app.toasts
+            .iter()
+            .any(|toast| toast.message.contains("Applied brand"))
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .all(|toast| !toast.message.contains("template.json"))
+    );
+    let frame = frame_text(&mut app);
+    assert!(frame.contains("applied in form"), "{frame}");
+    assert!(!frame.contains("PINNED HEADER"), "{frame}");
+}
+
+#[test]
+fn empty_screen_keeps_the_header_quote() {
+    let mut app = chrome_app();
+    app.header_copy = "PINNED HEADER".into();
+    let frame = frame_text(&mut app);
+    assert!(frame.contains("PINNED HEADER"), "{frame}");
+}
+
+#[test]
+fn manual_save_mentions_the_backup_only_after_both_writes() {
+    let dir = unique_temp("manual-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("template.json");
+    let template = crate::model::Template::minimal();
+    crate::storage::save_template(&json, &template).unwrap();
+    let mut app = App::new(
+        AppTheme::default(),
+        "default".into(),
+        None,
+        Some(template),
+        Some(json.clone()),
+    );
+    app.template.as_mut().unwrap().subject = "Changed subject".into();
+    app.mark_dirty_if_changed();
+    std::fs::create_dir(dir.join("template.json.backup")).unwrap();
+    send_key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(
+        app.toasts
+            .iter()
+            .all(|toast| toast.level != ToastLevel::Success)
+    );
+    assert!(app.save_error.is_some());
+    assert!(frame_text(&mut app).contains("save failed"));
+    let _ = std::fs::remove_dir(dir.join("template.json.backup"));
+    send_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    let backup = dir.join("template.json.backup");
+    assert!(json.is_file());
+    assert!(backup.is_file());
+    assert!(app.toasts.iter().any(|toast| {
+        toast.level == ToastLevel::Success
+            && toast.message.contains(&json.display().to_string())
+            && toast.message.contains(&backup.display().to_string())
+    }));
+    let frame = frame_text(&mut app);
+    assert!(frame.contains("backup written"), "{frame}");
+    assert!(
+        frame.contains(dir.file_name().unwrap().to_str().unwrap()),
+        "{frame}"
+    );
+    app.save_writing = true;
+    assert!(frame_text(&mut app).contains("writing JSON"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2626,10 +2770,12 @@ fn failed_save_and_quit_restores_the_form() {
         Some(Modal::FormEdit { state, .. }) => assert_eq!(state.get("name"), "welcomeQ"),
         other => panic!("expected the form back, got {other:?}"),
     }
+    assert!(app.save_error.is_some());
+    assert!(frame_text(&mut app).contains("save failed"));
     assert!(
         app.toasts
             .iter()
-            .any(|toast| toast.level == ToastLevel::Error)
+            .all(|toast| toast.level != ToastLevel::Success)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

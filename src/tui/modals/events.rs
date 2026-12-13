@@ -121,10 +121,7 @@ impl App {
                         self.modal = Some(Modal::SavePrompt { path });
                         Some(ModalResult::Continue)
                     } else {
-                        self.push_toast(
-                            ToastLevel::Success,
-                            format!("Saved {}", path_buf.display()),
-                        );
+                        self.announce_backup_save(&path_buf);
                         if self.quit_after_save {
                             self.quit_after_save = false;
                             self.quit_hold = None;

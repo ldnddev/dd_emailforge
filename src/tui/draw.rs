@@ -11,10 +11,15 @@ impl App {
 
         frame.render_widget(Block::default().style(self.theme.app_shell), frame.area());
 
+        let header_height = if self.template.is_some() && self.save_error.is_some() {
+            4
+        } else {
+            3
+        };
         let root = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
+                Constraint::Length(header_height),
                 Constraint::Min(0),
                 Constraint::Length(1),
             ])
@@ -34,7 +39,8 @@ impl App {
 
         if root[0].height >= 3 {
             let inner = header_block.inner(root[0]);
-            let quote = Paragraph::new(self.header_copy.as_str()).style(
+            let text = self.header_status_line();
+            let quote = Paragraph::new(text).style(
                 Style::default()
                     .fg(self.theme.text_primary)
                     .bg(self.theme.base_background),

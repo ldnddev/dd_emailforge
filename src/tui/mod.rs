@@ -151,6 +151,15 @@ enum PendingNotice {
     Modal(Modal),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiskSave {
+    None,
+    /// Autosave wrote `template.json` and did not write a backup.
+    Json,
+    /// Manual save wrote `template.json` and `template.json.backup`.
+    Backup,
+}
+
 pub(super) struct App {
     template: Option<Template>,
     path: Option<PathBuf>,
@@ -184,6 +193,13 @@ pub(super) struct App {
     save_conflict: bool,
     save_retry_at: Option<std::time::Instant>,
     save_backoff: Duration,
+    /// Set for the duration of a JSON write so the header can say so.
+    save_writing: bool,
+    /// Last failure that has not been retried away or copied. It does not expire.
+    save_error: Option<String>,
+    /// Compact JSON produced by the last form apply, while that is still the document.
+    applied_json: Option<String>,
+    last_disk_save: DiskSave,
     /// Field values of the form when it was opened. Cursor and scroll are not part of it.
     form_baseline: Option<String>,
     /// Modal hidden under the quit dialog, restored on Esc or a failed save.
@@ -271,6 +287,14 @@ impl App {
             save_conflict: false,
             save_retry_at: None,
             save_backoff: Duration::from_secs(2),
+            save_writing: false,
+            save_error: None,
+            applied_json: None,
+            last_disk_save: if disk_stamp.is_some() {
+                DiskSave::Json
+            } else {
+                DiskSave::None
+            },
             form_baseline: None,
             quit_hold: None,
             quit_after_save: false,
@@ -386,6 +410,56 @@ impl App {
         soonest
     }
 
+    fn header_status_line(&self) -> String {
+        if self.template.is_none() {
+            return self.header_copy.clone();
+        }
+        let folder = self.active_folder_label();
+        let status = self.save_status_label();
+        if self.save_error.is_some() {
+            format!("{folder}  ·  {status}\nr Retry  c Save a copy")
+        } else {
+            format!("{folder}  ·  {status}")
+        }
+    }
+
+    fn active_folder_label(&self) -> String {
+        if let Some(path) = &self.path {
+            let folder = if path.is_dir() {
+                path.clone()
+            } else {
+                storage::template_root(path)
+            };
+            if let Some(name) = folder.file_name() {
+                let name = name.to_string_lossy();
+                if !name.is_empty() {
+                    return name.into_owned();
+                }
+            }
+            return folder.display().to_string();
+        }
+        self.template
+            .as_ref()
+            .map(|template| template.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn save_status_label(&self) -> &'static str {
+        if self.save_writing {
+            "writing JSON"
+        } else if self.save_error.is_some() {
+            "save failed"
+        } else if self.dirty && self.applied_json.is_some() {
+            "applied in form"
+        } else if self.dirty || self.path.is_none() {
+            "unsaved"
+        } else if self.last_disk_save == DiskSave::Backup {
+            "backup written"
+        } else {
+            "saved"
+        }
+    }
+
     pub(super) fn footer_hint(&self, width: u16) -> String {
         let wide = width >= 80;
         if self.modal.is_some() || self.show_theme {
@@ -446,6 +520,16 @@ impl App {
                 self.dirty_since = Some(std::time::Instant::now());
             }
             self.dirty = true;
+            if self.applied_json.as_deref() != Some(current.as_str()) {
+                self.applied_json = None;
+            }
+        } else {
+            self.dirty = false;
+            self.dirty_since = None;
+            self.applied_json = None;
+            self.save_error = None;
+            self.save_retry_at = None;
+            self.save_backoff = Duration::from_secs(2);
         }
     }
 
@@ -453,19 +537,27 @@ impl App {
         let Some(template) = self.template.clone() else {
             anyhow::bail!("no template open");
         };
+        self.save_writing = true;
         let stamp = match storage::save_template_if_stamp(path, &template, self.disk_stamp) {
             Ok(stamp) => stamp,
             Err(storage::SaveError::Conflict) => {
+                self.save_writing = false;
                 self.note_save_conflict();
                 anyhow::bail!("template.json changed on disk");
             }
-            Err(err) => return Err(anyhow::anyhow!("{err}")),
+            Err(err) => {
+                self.record_save_failure(format!("Failed to save: {err}"));
+                return Err(anyhow::anyhow!("{err}"));
+            }
         };
         // Stamp the bytes just written so a later backup failure is not a false conflict.
         self.disk_stamp = Some(stamp);
         let backup = storage::backup_path_for(path);
-        std::fs::copy(path, &backup)?;
-        self.finish_successful_save(&template, path);
+        if let Err(err) = std::fs::copy(path, &backup) {
+            self.record_save_failure(format!("Failed to write backup: {err}"));
+            return Err(anyhow::anyhow!("failed to write backup: {err}"));
+        }
+        self.finish_successful_save(&template, path, DiskSave::Backup);
         Ok(())
     }
 
@@ -473,24 +565,60 @@ impl App {
         let Some(template) = self.template.clone() else {
             anyhow::bail!("no template open");
         };
-        storage::save_template(path, &template)?;
-        self.disk_stamp = storage::read_stamp(path)?;
+        self.save_writing = true;
+        if let Err(err) = storage::save_template(path, &template) {
+            self.record_save_failure(format!("Failed to save: {err}"));
+            return Err(err);
+        }
+        self.disk_stamp = match storage::read_stamp(path) {
+            Ok(stamp) => stamp,
+            Err(err) => {
+                self.record_save_failure(format!("Failed to save: {err}"));
+                return Err(err);
+            }
+        };
         let backup = storage::backup_path_for(path);
-        std::fs::copy(path, &backup)?;
+        if let Err(err) = std::fs::copy(path, &backup) {
+            self.record_save_failure(format!("Failed to write backup: {err}"));
+            return Err(anyhow::anyhow!("failed to write backup: {err}"));
+        }
         self.save_conflict = false;
-        self.finish_successful_save(&template, path);
+        self.finish_successful_save(&template, path, DiskSave::Backup);
         Ok(())
     }
 
-    fn finish_successful_save(&mut self, template: &Template, path: &std::path::Path) {
+    fn finish_successful_save(
+        &mut self,
+        template: &Template,
+        path: &std::path::Path,
+        kind: DiskSave,
+    ) {
         self.last_saved_json = serde_json::to_string(template).unwrap_or_default();
         self.dirty = false;
         self.dirty_since = None;
+        self.applied_json = None;
+        self.save_error = None;
+        self.save_writing = false;
         self.save_retry_at = None;
         self.save_backoff = Duration::from_secs(2);
+        self.last_disk_save = kind;
         self.path = Some(path.to_path_buf());
         storage::remember_last_template(path);
         self.write_mjml_sidecar();
+    }
+
+    fn announce_backup_save(&mut self, path: &std::path::Path) {
+        let backup = storage::backup_path_for(path);
+        self.push_toast(
+            ToastLevel::Success,
+            format!("Saved {} and {}", path.display(), backup.display()),
+        );
+    }
+
+    fn record_save_failure(&mut self, message: String) {
+        self.save_writing = false;
+        self.save_error = Some(message);
+        self.note_save_failed(std::time::Instant::now());
     }
 
     pub(super) fn note_save_conflict(&mut self) {
@@ -515,12 +643,12 @@ impl App {
         }
     }
 
-    pub(super) fn save_conflict_copy(&mut self) {
+    pub(super) fn save_conflict_copy(&mut self) -> bool {
         let Some(path) = self.path.clone() else {
-            return;
+            return false;
         };
         let Some(template) = self.template.clone() else {
-            return;
+            return false;
         };
         let dest = storage::unused_copy_path(&path);
         match storage::save_template(&dest, &template) {
@@ -529,16 +657,31 @@ impl App {
                     ToastLevel::Success,
                     format!("Saved a copy at {}", dest.display()),
                 );
+                true
             }
             Err(err) => {
                 self.push_toast(ToastLevel::Error, format!("Save a copy failed: {err}"));
+                false
             }
+        }
+    }
+
+    pub(super) fn retry_failed_save(&mut self) {
+        self.save_retry_at = None;
+        self.begin_save();
+    }
+
+    pub(super) fn copy_after_failed_save(&mut self) {
+        if self.save_conflict_copy() {
+            self.save_error = None;
+            self.save_retry_at = None;
+            self.save_backoff = Duration::from_secs(2);
         }
     }
 
     fn note_save_failed(&mut self, now: std::time::Instant) {
         self.save_retry_at = Some(now + self.save_backoff);
-        self.save_backoff = (self.save_backoff * 2).min(Duration::from_secs(30));
+        self.save_backoff = (self.save_backoff * 2).min(Duration::from_secs(8));
     }
 
     pub(super) fn tick_autosave(&mut self, now: std::time::Instant) -> bool {
@@ -561,13 +704,15 @@ impl App {
         let Some(template) = self.template.clone() else {
             return false;
         };
+        self.save_writing = true;
         match storage::save_template_if_stamp(&path, &template, self.disk_stamp) {
             Ok(stamp) => {
                 self.disk_stamp = Some(stamp);
-                self.finish_successful_save(&template, &path);
+                self.finish_successful_save(&template, &path, DiskSave::Json);
                 true
             }
             Err(storage::SaveError::Conflict) => {
+                self.save_writing = false;
                 self.note_save_conflict();
                 self.push_toast(
                     ToastLevel::Warning,
@@ -576,8 +721,7 @@ impl App {
                 true
             }
             Err(storage::SaveError::Failed(err)) => {
-                self.push_toast(ToastLevel::Error, format!("Autosave failed: {err}"));
-                self.note_save_failed(now);
+                self.record_save_failure(format!("Autosave failed: {err}"));
                 true
             }
         }
@@ -594,15 +738,8 @@ impl App {
         }
         if let Some(path) = self.path.clone() {
             match self.commit_save_with_backup(&path) {
-                Ok(()) => {
-                    self.push_toast(ToastLevel::Success, format!("Saved {}", path.display()));
-                }
-                Err(e) => {
-                    if !self.save_conflict {
-                        self.note_save_failed(std::time::Instant::now());
-                        self.push_toast(ToastLevel::Error, format!("Failed to save: {e}"));
-                    }
-                }
+                Ok(()) => self.announce_backup_save(&path),
+                Err(_) => {}
             }
             return;
         }
@@ -692,12 +829,12 @@ impl App {
         self.modal = None;
         match self.commit_save_with_backup(&path) {
             Ok(()) => {
-                self.push_toast(ToastLevel::Success, format!("Saved {}", path.display()));
+                self.announce_backup_save(&path);
                 self.modal = None;
                 self.quit_hold = None;
                 self.should_quit = true;
             }
-            Err(err) => {
+            Err(_) => {
                 let conflict = self.save_conflict;
                 self.quit_hold = Some(hold);
                 self.restore_quit_hold();
@@ -706,9 +843,6 @@ impl App {
                         ToastLevel::Warning,
                         "template.json changed on disk. Press s to choose Reload, Save a copy, or Overwrite.",
                     );
-                } else {
-                    self.note_save_failed(std::time::Instant::now());
-                    self.push_toast(ToastLevel::Error, format!("Failed to save: {err}"));
                 }
             }
         }

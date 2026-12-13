@@ -81,6 +81,20 @@ impl App {
                     self.begin_save();
                     true
                 }
+                KeyCode::Char('r')
+                    if self.save_error.is_some()
+                        && !k.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    self.retry_failed_save();
+                    true
+                }
+                KeyCode::Char('c')
+                    if self.save_error.is_some()
+                        && !k.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    self.copy_after_failed_save();
+                    true
+                }
                 KeyCode::Char('q') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.request_quit();
                     true
